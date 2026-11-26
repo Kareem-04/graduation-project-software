@@ -8,7 +8,7 @@
 
 This repository contains the flight controller firmware for a small tilt-rotor bicopter: an aircraft with only
 two rotors, each mounted on a servo that tilts it forward and back. On this branch the controller runs on an
-ESP32-S3 SuperMini, and the FlySky receiver is read by a second board, an ESP32-S3 PowerFeather, which sends the
+ESP32-S3 SuperMini, and the FlySky receiver is read by a second board, an ESP32-WROOM-32U, which sends the
 stick values to the flight controller over a serial link. The flight controller reads an MPU6050 inertial sensor
 and closes a 500 Hz cascaded attitude loop that drives two ESCs and two MG996R servos. Attitude is estimated with a Mahony filter that also learns the
 gyro's zero error in flight. Roll is controlled by differential thrust and has proved easy to stabilise; pitch
@@ -27,7 +27,7 @@ libraries, and it was developed and tuned against logged data from the real mode
 | [Flight data](docs/data/) | the recorded flight (.csv) and the console log behind the figures |
 | [Two-board build](bi_serial_comunication/README.md) | wiring, serial frame format and bench checks for this branch |
 
-This branch is the two-board build: an ESP32-S3 SuperMini flies the model and an ESP32-S3 PowerFeather reads the receiver and passes the sticks on over a serial link. The original single-board build, with the receiver wired straight to a PowerFeather, is on [`main`](https://github.com/mohammedabdelsaboor/BI-Copter-Flight-controller/tree/main).
+This branch is the two-board build: an ESP32-S3 SuperMini flies the model and an ESP32-WROOM-32U reads the receiver and passes the sticks on over a serial link. The original single-board build, with the receiver wired straight to a PowerFeather, is on [`main`](https://github.com/mohammedabdelsaboor/BI-Copter-Flight-controller/tree/main).
 
 ## 1. Introduction
 
@@ -55,7 +55,7 @@ A complete write-up, with the derivations, figures and the full reference list, 
 | Component | Part | Role |
 |---|---|---|
 | Flight controller | ESP32-S3 SuperMini (S3FH4R2: 4 MB flash, 2 MB PSRAM) | 240 MHz dual core, native USB, WiFi |
-| Receiver bridge | ESP32-S3 PowerFeather | measures the receiver pulses, sends them over UART |
+| Receiver bridge | ESP32-WROOM-32U | measures the receiver pulses, sends them over UART |
 | Inertial sensor | GY-521 module (MPU6500-type chip, `WHO_AM_I` 0x70) | 3-axis gyro and accelerometer over I²C |
 | Radio | FlySky FS-i6 + FS-iA6B | four PWM channels |
 | Tilt actuators | 2 × MG996R | tilt each rotor forward and back |
@@ -63,8 +63,8 @@ A complete write-up, with the derivations, figures and the full reference list, 
 | Servo supply | 5–6 V UBEC | keeps servo current off the controllers |
 
 ```
-FS-iA6B ──4 x PWM──> PowerFeather ──UART, 100 frames/s──> SuperMini ──> 2 ESC, 2 servos
-                     (receiver bridge)                     (flight controller, MPU6050 on I²C)
+FS-iA6B ──4 x PWM──> ESP32-WROOM-32U ──UART, 100 frames/s──> SuperMini ──> 2 ESC, 2 servos
+                     (receiver bridge)                        (flight controller, MPU6050 on I²C)
 ```
 
 | Signal | Board | GPIO |
@@ -72,10 +72,10 @@ FS-iA6B ──4 x PWM──> PowerFeather ──UART, 100 frames/s──> SuperM
 | Servo left / right | SuperMini | 3 / 4 |
 | ESC left / right | SuperMini | 5 / 6 |
 | MPU6050 SDA / SCL | SuperMini | 8 / 9 |
-| Link input | SuperMini | 43 |
+| Link input (pin marked RX) | SuperMini | 44 |
 | Status LED (RGB) | SuperMini | 48 |
-| Receiver CH1-CH4 (roll, pitch, throttle, yaw) | PowerFeather | 36, 37, 38, 39 |
-| Link output (pin marked TX) | PowerFeather | 44 |
+| Receiver CH1-CH4 (roll, pitch, throttle, yaw) | ESP32-WROOM-32U | 33, 32, 35, 34 |
+| Link output (pin marked TX, UART0) | ESP32-WROOM-32U | 1 |
 
 All boards, the receiver, the ESCs and the UBEC share one ground. The link carries a 13-byte frame with a
 sequence number and a CRC-8 every 10 ms; the flight controller cuts the motors when frames stop for 100 ms or the
@@ -195,8 +195,8 @@ bi_copter_firmware/
 │   ├── make_figures.py         builds the result figures from data and simulation
 │   ├── make_report.py          generates the PDF report
 │   └── sim/attitude_sim.cpp    attitude filter simulation using the firmware code
-├── bi_serial_comunication/     two-board version: ESP32-S3 SuperMini flight controller, receiver read by a
-│                               PowerFeather and sent over UART (own README)
+├── bi_serial_comunication/     two-board version: ESP32-S3 SuperMini flight controller, receiver read by an
+│                               ESP32-WROOM-32U and sent over UART (own README)
 └── docs/
     ├── BiCopter_Report.pdf     project report (PDF)
     ├── WIRING.md               Appendix A: wiring
@@ -214,7 +214,8 @@ failsafe and control code are unchanged. The tuning page also shows the four cha
 ```
 bi_serial_comunication/
 ├── esp32s3_supermini/          flight controller (PlatformIO): pins in include/Config.hpp
-├── powerfeather_rc_bridge/     receiver bridge: CH1-CH4 by MCPWM capture, frames out on TX
+├── esp32_wroom_rc_bridge/      receiver bridge (ESP32-WROOM-32U): CH1-CH4 by MCPWM capture, frames out on TX (GPIO1)
+├── powerfeather_rc_bridge/     earlier receiver bridge on an ESP32-S3 PowerFeather (same frame)
 └── common/RcLink/RcLink.hpp    the frame format, shared by both boards
 ```
 
@@ -347,7 +348,7 @@ small level errors, and indoor flight still needs the pilot's correction.
 The firmware builds with [PlatformIO](https://platformio.org). For the two-board hardware of this branch:
 
 ```bash
-cd bi_serial_comunication/powerfeather_rc_bridge
+cd bi_serial_comunication/esp32_wroom_rc_bridge
 pio run -t upload                     # receiver bridge
 pio device monitor                    # prints CH1-CH4 five times a second
 

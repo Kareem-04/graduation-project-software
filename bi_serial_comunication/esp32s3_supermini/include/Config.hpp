@@ -22,8 +22,27 @@
 namespace cfg
 {
 // ============================================================================
-//  Pins - ESP32-S3 SuperMini (S3FH4R2: 4 MB flash, 2 MB PSRAM)
+//  Per-unit hardware: one block per bicopter module of the SAAR chain
 // ============================================================================
+// The build selects the unit with -DBICOPTER_UNIT=n (see platformio.ini: env supermini = unit 1,
+// env devkit2 = unit 2). Everything below this block (gains, filters, limits, failsafe) is shared by all units.
+// All units listen to the same receiver bridge: its TX wire goes to the link input of every flight controller.
+#ifndef BICOPTER_UNIT
+#define BICOPTER_UNIT 2
+#endif
+
+// How the sensor is mounted. body_axis[i] = sign[i] * sensor_axis[from[i]]  (0=X, 1=Y, 2=Z)
+// Body frame: X to the nose, Y to the LEFT motor, Z up. Find it with the tilt test (right side down must read
+// +roll, nose down +pitch). Common mountings, chip on top:
+//   X arrow to the NOSE,        Y arrow to the LEFT motor    {{0, 1, 2}, {+1, +1, +1}}
+//   X arrow to the TAIL,        Y arrow to the RIGHT motor   {{0, 1, 2}, {-1, -1, +1}}
+//   X arrow to the RIGHT motor, Y arrow to the NOSE          {{1, 0, 2}, {+1, -1, +1}}
+//   X arrow to the LEFT motor,  Y arrow to the TAIL          {{1, 0, 2}, {-1, +1, +1}}
+// The map must be a proper rotation (no mirror), this is checked at compile time.
+
+#if BICOPTER_UNIT == 1
+// ---- Unit 1: ESP32-S3 SuperMini (S3FH4R2: 4 MB flash, 2 MB PSRAM) --------------------------------------------
+inline constexpr char    UNIT_NAME[]     = "unit 1 - ESP32-S3 SuperMini";
 inline constexpr uint8_t PIN_IMU_SDA     = 8;
 inline constexpr uint8_t PIN_IMU_SCL     = 9;
 
@@ -32,16 +51,60 @@ inline constexpr uint8_t PIN_SERVO_RIGHT = 4;
 inline constexpr uint8_t PIN_ESC_LEFT    = 5;
 inline constexpr uint8_t PIN_ESC_RIGHT   = 6;
 
-// Receiver link from the PowerFeather bridge (common/RcLink/RcLink.hpp).
-//   PowerFeather TX (GPIO44)  ->  SuperMini GPIO43 (the pin marked TX; it is used as the link input here)
-//   GND                       --  GND, required
-// The UART pins are free to choose on the ESP32-S3, so the wire stays as built. Nothing is sent back, so no TX pin
-// is driven. To use the marked RX pin instead, move the wire to GPIO44 and set PIN_LINK_RX = 44.
-inline constexpr int8_t   PIN_LINK_RX    = 43;
-inline constexpr int8_t   PIN_LINK_TX    = -1;
+// Receiver link from the ESP32-WROOM-32U bridge (common/RcLink/RcLink.hpp).
+//   bridge link 1 (UART0, TX GPIO1)  ->  SuperMini GPIO44 (the pin marked RX)   measured: 100 frames/s, 0 bad
+//   GND                              --  GND, required
+// Nothing is sent back, so no TX pin is driven. The ESP32-S3 can route the UART to any pin. Avoid GPIO0 as the
+// input: it is the BOOT pin, and a low level on it at power-on starts the board in upload mode.
+inline constexpr int8_t  PIN_LINK_RX     = 44;
+inline constexpr int8_t  PIN_LINK_TX     = -1;
 
 inline constexpr uint8_t PIN_LED         = 48;   // SuperMini on-board RGB LED (WS2812)
 inline constexpr bool    LED_IS_RGB      = true; // false for a plain LED on PIN_LED
+
+// Measured (tilt test): the sensor is turned 90 deg, X arrow to the RIGHT motor, Y arrow to the NOSE.
+// Right side down read as +40 deg sensor "pitch", nose down as -41 deg sensor "roll".
+inline constexpr ImuAxisMap IMU_AXIS_MAP = {{1, 0, 2}, {+1, -1, +1}};
+
+// WiFi tuning page: every unit needs its own network name, and a different channel keeps them apart
+inline constexpr char    WIFI_AP_SSID[]  = "BiCopter-1";
+inline constexpr uint8_t WIFI_AP_CHANNEL = 6;
+
+#elif BICOPTER_UNIT == 2
+// ---- Unit 2: ESP32 DevKit (ESP32-WROOM-32, USB through an FTDI/CP2102/CH340 chip on UART0) ---------------------
+// Pins as wired. GPIO6-11 are the flash, so none of the SuperMini pins could be reused; 21/22 are the usual I2C pins.
+inline constexpr char    UNIT_NAME[]     = "unit 2 - ESP32 DevKit";
+inline constexpr uint8_t PIN_IMU_SDA     = 21;
+inline constexpr uint8_t PIN_IMU_SCL     = 22;
+
+inline constexpr uint8_t PIN_SERVO_LEFT  = 16;
+inline constexpr uint8_t PIN_SERVO_RIGHT = 17;
+inline constexpr uint8_t PIN_ESC_LEFT    = 19;
+inline constexpr uint8_t PIN_ESC_RIGHT   = 18;
+
+// Receiver link: bridge link 2 (UART2 TX, GPIO17) -> the DevKit pin marked RXD (GPIO3). Nothing is sent back.
+// GPIO3 is also the USB console input, so on this unit:
+//  - the link UART takes GPIO3 over: console OUTPUT still works, typed console commands do not (use the web page)
+//  - the USB chip and the bridge both drive GPIO3; it works when the USB chip feeds it through a resistor
+//  - uploads also come in on GPIO3: keep the bridge in reset (or unplug link 2) while flashing this unit
+inline constexpr int8_t  PIN_LINK_RX     = 3;
+inline constexpr int8_t  PIN_LINK_TX     = -1;
+
+inline constexpr uint8_t PIN_LED         = 2;    // blue on-board LED of most DevKits
+inline constexpr bool    LED_IS_RGB      = false;
+
+// Measured (tilt test): turned 90 deg like unit 1, X arrow to the RIGHT motor, Y arrow to the NOSE.
+// Right side down read as +25 deg sensor "pitch", nose down as -36 deg sensor "roll".
+inline constexpr ImuAxisMap IMU_AXIS_MAP = {{1, 0, 2}, {+1, -1, +1}};
+
+inline constexpr char    WIFI_AP_SSID[]  = "BiCopter-2";
+inline constexpr uint8_t WIFI_AP_CHANNEL = 11;
+
+#else
+#error "BICOPTER_UNIT has no hardware block in Config.hpp - add one (copy unit 2 and change the pins)"
+#endif
+
+static_assert(isProperRotation(IMU_AXIS_MAP), "IMU_AXIS_MAP is a mirror image - flip the sign of one axis");
 
 // ============================================================================
 //  Loop timing
@@ -57,14 +120,7 @@ inline constexpr uint8_t  IMU_I2C_ADDRESS = 0x68;   // AD0 low. 0x69 if AD0 is t
 inline constexpr uint32_t IMU_I2C_HZ      = 400000;
 inline constexpr uint8_t  IMU_DLPF_CFG    = 3;      // 0=260Hz 1=184 2=94 3=44 4=21 5=10 6=5. 3 rejects most prop vibration
 
-// How the sensor is mounted. body_axis[i] = sign[i] * sensor_axis[from[i]]  (0=X, 1=Y, 2=Z)
-// Current: the sensor's X arrow points to the NOSE and the Y arrow to the LEFT motor, chip on top.
-//   -> tilting the nose up/down (servo axis) turns about sensor Y, tilting left/right (ESC axis) about sensor X.
-// If roll AND pitch both read the wrong sign (X arrow to the tail, Y arrow to the right motor) use
-//   {{0, 1, 2}, {-1, -1, +1}}
-// The map must be a proper rotation (no mirror), this is checked at compile time.
-inline constexpr ImuAxisMap IMU_AXIS_MAP  = {{0, 1, 2}, {+1, +1, +1}};
-static_assert(isProperRotation(IMU_AXIS_MAP), "IMU_AXIS_MAP is a mirror image - flip the sign of one axis");
+// The sensor mounting (IMU_AXIS_MAP) is set per unit at the top of this file.
 
 inline constexpr uint16_t GYRO_CAL_SAMPLES    = 1000;  // ~1 s at boot, keep the model still
 inline constexpr float    GYRO_CAL_MAX_MOTION = 4.0f;  // deg/s peak-to-peak allowed during calibration
@@ -84,7 +140,7 @@ inline constexpr float ATTITUDE_BIAS_LIMIT_DPS = 5.0f;
 inline constexpr float ATTITUDE_ACCEL_LPF_HZ  = 10.0f;
 
 // ============================================================================
-//  Radio - FlySky FS-i6 + FS-iA6/iA6B, 4 channels PWM, measured by the PowerFeather and sent over UART
+//  Radio - FlySky FS-i6 + FS-iA6/iA6B, 4 channels PWM, measured by the ESP32-WROOM-32U and sent over UART
 // ============================================================================
 // Channel numbers are 0 based. FS-i6 Mode 2 default: CH1 roll(aileron), CH2 pitch(elevator), CH3 throttle, CH4 yaw(rudder)
 inline constexpr uint8_t RC_CH_ROLL     = 0;
@@ -244,7 +300,7 @@ inline constexpr float    THROTTLE_I_ENABLE    = 0.10f;   // below this the mode
 // Throttle where the model leaves the ground. Until it is reached, I terms, heading hold, roll on the motors
 // and hover learning stay off, so nothing winds up against the ground. Set it a little below the throttle
 // where your model actually lifts off (the web page shows the hover throttle).
-inline constexpr float    LIFTOFF_THROTTLE     = 0.35f;
+inline constexpr float    LIFTOFF_THROTTLE     = 0.20f;
 inline constexpr uint32_t IMU_FAULT_READS      = 25;      // consecutive failed IMU reads (50 ms) -> fault, disarm
 
 // ============================================================================
@@ -253,9 +309,8 @@ inline constexpr uint32_t IMU_FAULT_READS      = 25;      // consecutive failed 
 // Join the WiFi network below with a phone or laptop and open http://192.168.4.1
 // Live attitude, level calibration, servo tilt trims and PID gains. Changes are refused while ARMED.
 inline constexpr bool     WEB_TUNING_ENABLED = true;
-inline constexpr char     WIFI_AP_SSID[]     = "BiCopter";
+// The network name (WIFI_AP_SSID) and channel are set per unit at the top of this file.
 inline constexpr char     WIFI_AP_PASSWORD[] = "bicopter123";  // at least 8 characters
-inline constexpr uint8_t  WIFI_AP_CHANNEL    = 6;
 // Transmit power in quarter dBm, 78 = 19.5 dBm (full). On the PowerFeather 34 (8.5 dBm) was too low:
 // the access point started but no phone could see it.
 inline constexpr int8_t   WIFI_TX_POWER_QDBM = 78;

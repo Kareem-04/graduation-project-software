@@ -32,6 +32,12 @@ public:
   /** Reads commands and prints streams. Call every loop. */
   void update(uint32_t nowMs);
 
+  /** Output only: typed commands are ignored (used when the console's RX pin carries the receiver link). */
+  void disableInput() { m_inputEnabled = false; }
+
+  /** Prints the active PID gains (also the 'pid' command). */
+  void printGains();
+
   /** True once after the user typed 'g'. The sketch runs the (blocking) calibration. */
   bool takeGyroCalibrationRequest();
 
@@ -51,7 +57,6 @@ private:
   void handleCommand(char* line);
   void printHelp();
   void printStatus();
-  void printGains();
   static int axisIndex(char axis);
   void printStream();
   void printf(const char* format, ...) __attribute__((format(printf, 2, 3)));
@@ -75,6 +80,7 @@ private:
   uint8_t  m_lineLength = 0;
   Stream   m_stream = Stream::NONE;
   bool     m_status = true;
+  bool     m_inputEnabled = true;
   bool     m_gyroCalRequest = false;
   uint32_t m_lastStreamMs = 0;
   uint32_t m_lastStatusMs = 0;

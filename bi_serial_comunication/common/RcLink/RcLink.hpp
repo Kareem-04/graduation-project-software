@@ -1,8 +1,8 @@
 /**
  * @file   RcLink.hpp
- * @brief  Serial frame that carries the 4 receiver channels from the PowerFeather bridge to the SuperMini.
+ * @brief  Serial frame that carries the 4 receiver channels from the receiver bridge (ESP32-WROOM-32U) to the SuperMini.
  *
- * Used by both projects (powerfeather_rc_bridge sends, esp32s3_supermini receives), so the two sides can never
+ * Used by every project (esp32_wroom_rc_bridge or the older powerfeather_rc_bridge sends, esp32s3_supermini receives), so the two sides can never
  * disagree on the format. Header only, no Arduino dependency.
  *
  * Frame, 13 bytes, little endian:
@@ -16,8 +16,8 @@
  */
 #pragma once
 
-#include <cstddef>
-#include <cstdint>
+#include <stddef.h>  // C headers, so the frame also builds on toolchains without <cstddef>/<cstdint>
+#include <stdint.h>
 
 namespace rclink
 {

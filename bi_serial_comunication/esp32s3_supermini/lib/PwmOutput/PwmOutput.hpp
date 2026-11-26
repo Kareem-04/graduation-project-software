@@ -1,10 +1,20 @@
 /**
  * @file   PwmOutput.hpp
- * @brief  One servo/ESC pulse output on an ESP32 LEDC channel, commanded in microseconds.
+ * @brief  One servo/ESC pulse output, commanded in microseconds.
+ *
+ * ESP32-S3: an LEDC channel (14 bit, ~0.15 us steps at 400 Hz).
+ * Classic ESP32: the MCPWM peripheral (1 us steps). There the LEDC write blocked for up to ~20 ms on one channel
+ * (measured: the 500 Hz loop fell to 50-340 Hz), while an MCPWM compare value is a register write that takes
+ * effect at the start of the next pulse and never waits. Outputs with the same frequency share one MCPWM timer
+ * and operator (two outputs per operator), so the two ESCs and the two servos use two timers in total.
  */
 #pragma once
 
 #include <Arduino.h>
+
+#if CONFIG_IDF_TARGET_ESP32
+#include "driver/mcpwm_prelude.h"
+#endif
 
 class PwmOutput
 {
@@ -28,4 +38,9 @@ private:
   uint16_t m_maxUs = 2000;
   uint16_t m_lastUs = 0;
   bool     m_attached = false;
+
+#if CONFIG_IDF_TARGET_ESP32
+  bool attachMcpwm(uint32_t frequencyHz, uint16_t initialUs);
+  mcpwm_cmpr_handle_t m_comparator = nullptr;
+#endif
 };

@@ -1,8 +1,9 @@
 /**
  * @file   bi_serial_comunication.ino
- * @brief  BiCopter flight controller - ESP32-S3 SuperMini, MPU6050, 2 x MG996R tilt servos, 2 x ESC.
- *         The FlySky FS-iA6B is read by an ESP32-S3 PowerFeather, which sends the 4 channels over UART
- *         (../powerfeather_rc_bridge, frame format in ../common/RcLink/RcLink.hpp).
+ * @brief  BiCopter flight controller - one thrust module of the SAAR chain (unit 1: ESP32-S3 SuperMini,
+ *         unit 2: ESP32 DevKit, set by BICOPTER_UNIT), MPU6050, 2 x MG996R tilt servos, 2 x ESC.
+ *         The FlySky FS-iA6B is read by an ESP32-WROOM-32U, which sends the 4 channels over UART
+ *         (../esp32_wroom_rc_bridge, frame format in ../common/RcLink/RcLink.hpp).
  *
  * This file only wires the libraries in lib/ together using the values in include/Config.hpp,
  * and runs the fixed rate control loop. Flight logic lives in lib/FlightController.
@@ -35,7 +36,7 @@
 #define BICOPTER_ESC_CALIBRATION 0
 #endif
 
-static constexpr char FIRMWARE_BANNER[] = "BiCopter FC v1.1 - ESP32-S3 SuperMini, receiver over UART";
+static constexpr char FIRMWARE_BANNER[] = "BiCopter FC v1.1 - receiver over UART";
 
 // ---------------------------------------------------------------------------------------------
 //  Objects
@@ -201,9 +202,12 @@ void setup()
   }
 
   Serial.begin(115200);
-  Serial.setTxTimeoutMs(0);  // never block when no USB terminal is connected
+#if ARDUINO_USB_CDC_ON_BOOT
+  Serial.setTxTimeoutMs(0);  // native USB: never block when no terminal is connected (a UART console never blocks)
+#endif
   delay(150);                // IMU power-up
   console.begin(FIRMWARE_BANNER);
+  console.printLine(cfg::UNIT_NAME);
 
   // 3. Stored trims
   if (!settings.begin())
@@ -212,12 +216,19 @@ void setup()
   }
   mixer.setServoTrims(settings.get().servoTrimLeftUs, settings.get().servoTrimRightUs);
 
-  // 4. Receiver link from the PowerFeather bridge (UART1)
+  // 4. Receiver link from the ESP32-WROOM-32U bridge (UART1)
+  // On a board whose console RX pin carries the link (unit 2: RXD = GPIO3), the console must not read it as commands
+  const bool linkOnConsoleRx = (cfg::PIN_LINK_RX == RX);
+  if (linkOnConsoleRx)
+  {
+    console.disableInput();
+  }
   receiver.begin(Serial1, cfg::PIN_LINK_RX, cfg::PIN_LINK_TX, rclink::BAUD, cfg::RC_TIMEOUT_US);
   {
-    char text[64];
-    snprintf(text, sizeof(text), "receiver link: UART RX GPIO%d, %lu baud", cfg::PIN_LINK_RX,
-             static_cast<unsigned long>(rclink::BAUD));
+    char text[128];
+    snprintf(text, sizeof(text), "receiver link: UART RX GPIO%d, %lu baud%s", cfg::PIN_LINK_RX,
+             static_cast<unsigned long>(rclink::BAUD),
+             linkOnConsoleRx ? " (console RX pin: typed commands are off, use the web page)" : "");
     console.printLine(text);
   }
   sticks.configure(stickConfig());
@@ -263,6 +274,11 @@ void setup()
     flight.applyGains(settings.gains());  // gains tuned from the console override Config.hpp
     console.printLine("using PID gains saved from the console ('defaults' to go back to Config.hpp)");
   }
+  else
+  {
+    console.printLine("using PID gains from Config.hpp");
+  }
+  console.printGains();  // so the units can be compared from their boot messages
   flight.start();
 
   // 7. Web tuning page (WiFi access point)

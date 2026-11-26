@@ -25,7 +25,7 @@ void SerialConsole::begin(const char* banner)
 
 void SerialConsole::update(uint32_t nowMs)
 {
-  while (Serial.available() > 0)
+  while (m_inputEnabled && (Serial.available() > 0))
   {
     const char c = static_cast<char>(Serial.read());
     if ((c == '\n') || (c == '\r'))
