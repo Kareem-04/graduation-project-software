@@ -41,7 +41,7 @@ firmware as flashed on 6 Dec 2026 (<code>Config.hpp</code>, <code>ChainLink.hpp<
 <h2>1. Where the code goes</h2>
 <table>
 <tr><th>Item</th><th>Proposal</th><th>Real</th></tr>
-<tr><td class="k">Module sketch</td><td><span class="no">✘</span> <code>src/main.cpp</code></td><td><code>esp32s3_supermini/src/bi_serial_comunication.ino</code> (there is no main.cpp)</td></tr>
+<tr><td class="k">Module sketch</td><td><span class="no">✘</span> <code>src/main.cpp</code></td><td><code>module_c3/src/bi_serial_comunication.ino</code> (there is no main.cpp)</td></tr>
 <tr><td class="k">Chain-mode control</td><td><span class="no">✘</span> "the 500 Hz task in main"</td><td><code>FlightController::runActuatorControl()</code> in <code>lib/FlightController/FlightController.cpp</code></td></tr>
 <tr><td class="k">Arm state</td><td><span class="no">✘</span> <code>armed</code> variable</td><td><code>FlightController::isArmed()</code>; arming / failsafe / crash / auto-disarm in <code>runActuatorStateMachine()</code> - keep it</td></tr>
 <tr><td class="k">Setpoint</td><td><span class="no">✘</span> <code>sp.yawRate</code>, <code>sp.roll</code></td><td><code>CanLink::setpoint()</code> → <code>chainlink::Setpoint</code>, already decoded: <code>throttle</code>, <code>tilt</code>, <code>yaw</code>, <code>rollDeg</code> (floats). Check <code>setpointFresh()</code> first</td></tr>

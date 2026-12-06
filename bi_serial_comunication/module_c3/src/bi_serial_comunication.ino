@@ -3,7 +3,7 @@
  * @brief  BiCopter flight controller - one thrust module of the SAAR chain (unit 1: ESP32-C3 SuperMini,
  *         unit 2: ESP32 DevKit, set by BICOPTER_UNIT), MPU6050, 2 x MG996R tilt servos, 2 x ESC.
  *         The FlySky FS-iA6B is read by an ESP32-WROOM-32U, which sends the 4 channels over the CAN bus
- *         (../esp32_wroom_rc_bridge, frame in ../common/RcLink/RcLink.hpp, bus in ../common/CanBus).
+ *         (../bridge_s3, frame in ../common/RcLink/RcLink.hpp, bus in ../common/CanBus).
  *
  * This file only wires the libraries in lib/ together using the values in include/Config.hpp,
  * and runs the fixed rate control loop. Flight logic lives in lib/FlightController.

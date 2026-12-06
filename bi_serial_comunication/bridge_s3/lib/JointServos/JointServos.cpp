@@ -22,6 +22,7 @@ bool JointServos::begin(const uint8_t* pins, uint8_t count)
   {
     uint16_t     stored[MAX] = {};
     const size_t n = prefs.getBytes("us", stored, sizeof(stored));
+    m_rcMode = prefs.getBool("rc", true);
     prefs.end();
     if (n == sizeof(stored))
     {
@@ -67,8 +68,9 @@ bool JointServos::save() const
     stored[i] = (i < m_count) ? m_us[i] : DEFAULT_US;
   }
   const size_t n = prefs.putBytes("us", stored, sizeof(stored));
+  const bool   rcOk = prefs.putBool("rc", m_rcMode) > 0;
   prefs.end();
-  return n == sizeof(stored);
+  return (n == sizeof(stored)) && rcOk;
 }
 
 void JointServos::write(uint8_t index)

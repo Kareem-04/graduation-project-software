@@ -216,8 +216,8 @@ loops of the joined body and sends each module a setpoint, while each module onl
 
 ```
 bi_serial_comunication/
-├── esp32s3_supermini/          flight controller (PlatformIO): pins in include/Config.hpp
-├── esp32_wroom_rc_bridge/      receiver bridge and chain master (ESP32-WROOM-32U): CH1-CH4 by MCPWM capture,
+├── module_c3/                  module flight controller, both ESP32-C3 units (PlatformIO): pins in include/Config.hpp
+├── bridge_s3/                  receiver bridge and chain master (ESP32-S3 SuperMini): CH1-CH6 by MCPWM capture,
 │                               RC frames (single mode) or setpoints for joined modules (chain mode) on CAN
 ├── can_test/                   CAN bench test (wiring test, self-test, two-node exchange)
 ├── powerfeather_rc_bridge/     earlier receiver bridge on an ESP32-S3 PowerFeather (UART frame)
@@ -356,11 +356,11 @@ small level errors, and indoor flight still needs the pilot's correction.
 The firmware builds with [PlatformIO](https://platformio.org). For the two-board hardware of this branch:
 
 ```bash
-cd bi_serial_comunication/esp32_wroom_rc_bridge
+cd bi_serial_comunication/bridge_s3
 pio run -t upload                     # receiver bridge
 pio device monitor                    # prints CH1-CH4 and the CAN state twice a second
 
-cd ../esp32s3_supermini
+cd ../module_c3
 pio run -t upload                     # flight controller
 pio device monitor                    # console; type h for help, s for status (CAN frames, bus errors)
 ```

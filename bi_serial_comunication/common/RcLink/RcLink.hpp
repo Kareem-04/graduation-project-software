@@ -2,12 +2,12 @@
  * @file   RcLink.hpp
  * @brief  Frame that carries the 4 receiver channels from the receiver bridge (ESP32-WROOM-32U) to the flight controllers.
  *
- * Used by every project (esp32_wroom_rc_bridge or the older powerfeather_rc_bridge sends, esp32s3_supermini receives), so the two sides can never
+ * Used by every project (bridge_s3 or the older powerfeather_rc_bridge sends, module_c3 receives), so the two sides can never
  * disagree on the format. Header only, no Arduino dependency.
  *
  * Two transports carry the same Frame:
  *
- *  - CAN bus (esp32_wroom_rc_bridge and the flight controllers, since Dec 2026): standard ID CAN_ID_RC, 8 data bytes
+ *  - CAN bus (bridge_s3 and the flight controllers, since Dec 2026): standard ID CAN_ID_RC, 8 data bytes
  *
  *      seq | flags | ch1..ch4 as four 12 bit values, packed little endian (ch1 = bits 0-11 of bytes 2-7)
  *

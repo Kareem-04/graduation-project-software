@@ -32,7 +32,7 @@ ul { margin: 4px 0 6px 18px; padding: 0; } li { margin: 2px 0; }
 <h1>SAAR - Pins and Connections</h1>
 <p class="sub">Serial articulated aerial robot, two-link stage. Every input/output pin of the three ESP32 boards, the CAN bus,
 the receiver, servos, ESCs and IMUs. Taken from the firmware as flashed on 6 Dec 2026
-(<code>esp32s3_supermini/include/Config.hpp</code>, <code>esp32_wroom_rc_bridge/src/main.cpp</code>,
+(<code>module_c3/include/Config.hpp</code>, <code>bridge_s3/src/main.cpp</code>,
 <code>common/ChainLink</code>, <code>common/RcLink</code>).</p>
 
 <h2>1. System overview</h2>
@@ -55,10 +55,10 @@ the receiver, servos, ESCs and IMUs. Taken from the firmware as flashed on 6 Dec
  <!-- joints -->
  <line x1="430" y1="51" x2="518" y2="51" stroke="#57606a" stroke-width="1.6" marker-end="url(#a)"/>
  <text x="474" y="45" text-anchor="middle" font-size="9.5">6 x PWM 50 Hz</text>
- <text x="474" y="65" text-anchor="middle" font-size="9" fill="#57606a">GPIO 2-7</text>
+ <text x="474" y="65" text-anchor="middle" font-size="9" fill="#57606a">GPIO 2-4 ← CH5, 5-7 ← CH6</text>
  <rect x="520" y="20" width="190" height="62" rx="8" fill="#eef4fb" stroke="#0b3d75"/>
  <text x="615" y="44" text-anchor="middle" font-size="12" font-weight="700">Joint servos 1-6</text>
- <text x="615" y="61" text-anchor="middle" font-size="10">between the links</text>
+ <text x="615" y="61" text-anchor="middle" font-size="10">between the links, from CH5 / CH6</text>
  <text x="615" y="75" text-anchor="middle" font-size="9" fill="#57606a">power from the UBEC</text>
  <!-- bridge transceiver -->
  <line x1="310" y1="94" x2="310" y2="128" stroke="#57606a" stroke-width="1.4"/><text x="304" y="115" text-anchor="end" font-size="9">TX 43</text>
@@ -101,9 +101,9 @@ the receiver, servos, ESCs and IMUs. Taken from the firmware as flashed on 6 Dec
 <h3>Boards</h3>
 <table>
 <tr><th>Role</th><th>Board</th><th>MAC address</th><th>Firmware (PlatformIO env)</th><th>CAN unit</th><th>USB port on this PC</th></tr>
-<tr><td><b>Bridge / chain master</b></td><td>ESP32-S3 SuperMini (4 MB flash, 2 MB PSRAM)</td><td>98:c3:77:64:11:08</td><td><code>s3_supermini</code> in esp32_wroom_rc_bridge/</td><td>master</td><td>COM12</td></tr>
-<tr><td><b>Unit 2, FRONT</b></td><td>ESP32-C3 SuperMini</td><td>ac:27:6e:25:b1:e4</td><td><code>supermini2</code> in esp32s3_supermini/</td><td>2</td><td>COM15</td></tr>
-<tr><td><b>Unit 1, REAR</b></td><td>ESP32-C3 SuperMini (replaced 5 Dec 2026; old board ...2c:30)</td><td>ac:27:6e:25:f2:30</td><td><code>supermini</code> in esp32s3_supermini/</td><td>1</td><td>COM16</td></tr>
+<tr><td><b>Bridge / chain master</b></td><td>ESP32-S3 SuperMini (4 MB flash, 2 MB PSRAM)</td><td>98:c3:77:64:11:08</td><td><code>s3_supermini</code> in bridge_s3/</td><td>master</td><td>COM12</td></tr>
+<tr><td><b>Unit 2, FRONT</b></td><td>ESP32-C3 SuperMini</td><td>ac:27:6e:25:b1:e4</td><td><code>supermini2</code> in module_c3/</td><td>2</td><td>COM15</td></tr>
+<tr><td><b>Unit 1, REAR</b></td><td>ESP32-C3 SuperMini (replaced 5 Dec 2026; old board ...2c:30)</td><td>ac:27:6e:25:f2:30</td><td><code>supermini</code> in module_c3/</td><td>1</td><td>COM16</td></tr>
 </table>
 <p class="small">Front/rear is a bridge setting (<code>units 2 1</code>, saved), not wiring. COM numbers belong to this PC only. Both modules are
 wired identically and run the same firmware; only the unit number differs.</p>
@@ -116,16 +116,16 @@ wired identically and run the same firmware; only the unit number differs.</p>
 <tr><td class="g">9</td><td class="in">IN</td><td>RC CH2 - pitch</td><td>FS-iA6B CH2 signal</td></tr>
 <tr><td class="g">10</td><td class="in">IN</td><td>RC CH3 - throttle</td><td>FS-iA6B CH3 signal</td></tr>
 <tr><td class="g">11</td><td class="in">IN</td><td>RC CH4 - yaw</td><td>FS-iA6B CH4 signal</td></tr>
-<tr><td class="g">12</td><td class="in">IN</td><td>RC CH5</td><td>FS-iA6B CH5 signal</td><td rowspan="2">Measured and shown on the panel only (not needed to fly).</td></tr>
+<tr><td class="g">12</td><td class="in">IN</td><td>RC CH5</td><td>FS-iA6B CH5 signal</td><td rowspan="2">Drive the joint servos in RC source mode: CH5 → servos 1-3 (GPIO 2, 3, 4), CH6 → servos 4-6 (GPIO 5, 6, 7). Not needed to fly.</td></tr>
 <tr><td class="g">13</td><td class="in">IN</td><td>RC CH6</td><td>FS-iA6B CH6 signal</td></tr>
 <tr><td class="g">43</td><td class="out">OUT</td><td>CAN TX (pin marked TX)</td><td>MCP2551 TXD (pin 1)</td><td>3.3 V drive.</td></tr>
 <tr><td class="g">44</td><td class="in">IN</td><td>CAN RX (pin marked RX)</td><td>MCP2551 RXD (pin 4) via divider</td><td>10 kΩ RXD→pin, 20 kΩ pin→GND (RXD is a 5 V output).</td></tr>
-<tr><td class="g">2</td><td class="out">OUT</td><td>Joint servo 1</td><td>servo signal</td><td rowspan="6">50 Hz, 800-2200 µs, start 1500 µs. Held from boot; set with <code>joint &lt;n&gt; &lt;µs&gt;</code>, kept with <code>joint save</code>. Signal only: servo power from the UBEC.</td></tr>
-<tr><td class="g">3</td><td class="out">OUT</td><td>Joint servo 2</td><td>servo signal</td></tr>
-<tr><td class="g">4</td><td class="out">OUT</td><td>Joint servo 3</td><td>servo signal</td></tr>
-<tr><td class="g">5</td><td class="out">OUT</td><td>Joint servo 4</td><td>servo signal</td></tr>
-<tr><td class="g">6</td><td class="out">OUT</td><td>Joint servo 5</td><td>servo signal</td></tr>
-<tr><td class="g">7</td><td class="out">OUT</td><td>Joint servo 6</td><td>servo signal</td></tr>
+<tr><td class="g">2</td><td class="out">OUT</td><td>Joint servo 1 (CH5)</td><td>servo signal</td><td rowspan="6">50 Hz, 800-2200 µs. <b>RC source</b> (default): GPIO 2, 3, 4 copy CH5, GPIO 5, 6, 7 copy CH6. <b>Console source</b> (<code>joint rc off</code>): each holds the pulse set with <code>joint &lt;n&gt; &lt;µs&gt;</code>. <code>joint save</code> keeps pulses and source. Signal only: servo power from the UBEC.</td></tr>
+<tr><td class="g">3</td><td class="out">OUT</td><td>Joint servo 2 (CH5)</td><td>servo signal</td></tr>
+<tr><td class="g">4</td><td class="out">OUT</td><td>Joint servo 3 (CH5)</td><td>servo signal</td></tr>
+<tr><td class="g">5</td><td class="out">OUT</td><td>Joint servo 4 (CH6)</td><td>servo signal</td></tr>
+<tr><td class="g">6</td><td class="out">OUT</td><td>Joint servo 5 (CH6)</td><td>servo signal</td></tr>
+<tr><td class="g">7</td><td class="out">OUT</td><td>Joint servo 6 (CH6)</td><td>servo signal</td></tr>
 <tr><td class="g">48</td><td class="out">OUT</td><td>On-board RGB LED (WS2812)</td><td>on the board</td><td>green slow blink = receiver ok · blue fast = receiver lost · red solid = chain armed.</td></tr>
 <tr><td class="g">USB</td><td class="bi">I/O</td><td>Console + firmware upload</td><td>PC (chip's own USB)</td><td>115200 baud console; commands: <code>h</code> for help.</td></tr>
 <tr><td class="g">5V / GND</td><td>-</td><td>Supply</td><td>UBEC 5 V or USB</td><td>GND common with every board, transceiver, receiver, ESC and servo supply.</td></tr>
@@ -255,7 +255,7 @@ Safety: a module cuts its motors after 100 ms without setpoints; the bridge disa
 <tr><td>CH2 signal</td><td class="g">9</td><td>pitch stick</td></tr>
 <tr><td>CH3 signal</td><td class="g">10</td><td>throttle (arm: low + yaw right &gt;1800 µs for 1 s)</td></tr>
 <tr><td>CH4 signal</td><td class="g">11</td><td>yaw (disarm: throttle low + yaw left &lt;1150 µs for 1 s)</td></tr>
-<tr><td>CH5 / CH6 signal</td><td class="g">12 / 13</td><td>shown on the panel only</td></tr>
+<tr><td>CH5 / CH6 signal</td><td class="g">12 / 13</td><td>joint servos: CH5 → GPIO 2-4, CH6 → GPIO 5-7</td></tr>
 <tr><td>+ / −</td><td>5 V / GND</td><td>receiver power (UBEC, or the bridge's 5 V on USB); 3.3 V signal outputs</td></tr>
 </table>
 <div class="box warn">Set the FS-i6 <b>failsafe</b> so the throttle channel drops below <b>975 µs</b> when the radio link is lost: the bridge
@@ -285,7 +285,7 @@ shows as CAN errors or jittering servos. ESP32 inputs are <b>not 5 V tolerant</b
 <table>
 <tr><th>Signal</th><th>Rate</th><th>Range</th><th>Pins</th></tr>
 <tr><td>RC receiver channels (in)</td><td>~50 Hz</td><td>1000-2000 µs (failsafe throttle &lt;975 µs)</td><td>S3: 8-13</td></tr>
-<tr><td>Joint servos (out)</td><td>50 Hz</td><td>800-2200 µs, start 1500</td><td>S3: 2-7</td></tr>
+<tr><td>Joint servos (out)</td><td>50 Hz</td><td>800-2200 µs, copy of CH5 / CH6</td><td>S3: 2-4 (CH5), 5-7 (CH6)</td></tr>
 <tr><td>Tilt servos (out)</td><td>100 Hz</td><td>1000-2000 µs, centre 1500 + trim</td><td>C3: 5 (L), 1 (R)</td></tr>
 <tr><td>ESCs (out)</td><td>400 Hz</td><td>1000 off / 1100 idle / 1950 max</td><td>C3: 6 (L), 2 (R)</td></tr>
 <tr><td>IMU I2C</td><td>400 kHz, read at 500 Hz</td><td>MPU6050 0x68</td><td>C3: 8 SDA, 9 SCL</td></tr>

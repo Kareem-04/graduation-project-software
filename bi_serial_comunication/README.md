@@ -3,7 +3,7 @@
 The bicopter flight controllers of the SAAR thrust modules, with the radio receiver read by a separate
 **ESP32-WROOM-32U** board that sends the stick values to every flight controller over a shared **CAN bus**.
 
-| Unit | Flight controller | Build (in esp32s3_supermini/) | WiFi tuning network |
+| Unit | Flight controller | Build (in module_c3/) | WiFi tuning network |
 |---|---|---|---|
 | 1 | ESP32-C3 SuperMini (ESP32-S3 SuperMini until 1 Dec 2026) | `pio run -e supermini` | `BiCopter-1`, channel 6 |
 | 2 | ESP32-C3 SuperMini, wired like unit 1 (in use) | `pio run -e supermini2` | `BiCopter-2`, channel 11 |
@@ -11,7 +11,7 @@ The bicopter flight controllers of the SAAR thrust modules, with the radio recei
 
 All units run the same firmware and tuning. What differs per unit (pins, status LED, how the IMU is mounted,
 WiFi name and channel) is one block at the top of
-[esp32s3_supermini/include/Config.hpp](esp32s3_supermini/include/Config.hpp), chosen by `-DBICOPTER_UNIT=n`.
+[module_c3/include/Config.hpp](module_c3/include/Config.hpp), chosen by `-DBICOPTER_UNIT=n`.
 A further unit is a new block there plus a new environment in its platformio.ini.
 
 This folder is a self-contained copy of the firmware in the repository root, so the original PowerFeather
@@ -38,8 +38,8 @@ Until Dec 2026 each unit had its own UART wire from the bridge; the bench test o
 
 | Folder | Contents |
 |---|---|
-| [esp32s3_supermini/](esp32s3_supermini/) | flight controller firmware for every unit (PlatformIO); `CanLink` takes RC frames or chain setpoints off the bus |
-| [esp32_wroom_rc_bridge/](esp32_wroom_rc_bridge/) | receiver bridge and chain master (ESP32-WROOM-32U): measures CH1-CH4 with hardware capture; single mode sends them every 10 ms, chain mode runs `lib/ChainMaster` |
+| [module_c3/](module_c3/) | flight controller firmware for every thrust module (ESP32-C3 SuperMini, PlatformIO); `CanLink` takes RC frames or chain setpoints off the bus |
+| [bridge_s3/](bridge_s3/) | receiver bridge and chain master (ESP32-S3 SuperMini, env `s3_supermini`; env `esp32_wroom` builds the older WROOM-32U bridge): measures CH1-CH6 with hardware capture; single mode sends them every 10 ms, chain mode runs `lib/ChainMaster` |
 | [common/RcLink/](common/RcLink/) | the RC frame (CAN and the older UART form), one header used by every project |
 | [common/ChainLink/](common/ChainLink/) | the chain setpoint and telemetry frames between master and modules |
 | [common/CanBus/](common/CanBus/) | CAN controller setup and bus-off recovery, shared by the bridge and the flight controllers |
@@ -104,12 +104,13 @@ write blocked for up to 20 ms and the 500 Hz loop dropped to 50-340 Hz (see lib/
 
 | Signal | GPIO |
 |---|---|
-| Receiver CH1 (roll), CH2 (pitch), CH3 (throttle), CH4 (yaw) | 8, 9, 10, 11 (CH5/CH6 on 12/13 are not used) |
+| Receiver CH1 (roll), CH2 (pitch), CH3 (throttle), CH4 (yaw) | 8, 9, 10, 11 |
+| Receiver CH5 / CH6 | 12 / 13: drive the joint servos (below) |
 | CAN TX / RX (MCP2551 TXD / RXD) | 43 / 44, the pins marked TX / RX |
-| Joint servos 1-6 | 2, 3, 4, 5, 6, 7: each holds the pulse set with `joint <n> <us>` (start 1500 us), `joint save` keeps it |
+| Joint servos 1-6 | 2, 3, 4, 5, 6, 7. RC source (default): servos 1-3 (GPIO 2-4) follow CH5, servos 4-6 (GPIO 5-7) follow CH6, pulse for pulse; a channel that stops leaves its servos where they are. `joint rc off`: each holds the pulse set with `joint <n> <us>`. `joint save` keeps the pulses and the source |
 | Status LED | 48, the on-board RGB LED (green blink = receiver ok, blue fast = receiver lost, red = chain armed) |
 
-Build `pio run -e s3_supermini` in esp32_wroom_rc_bridge/. The console is the S3's own USB port. The servos move to
+Build `pio run -e s3_supermini` in bridge_s3/. The console is the S3's own USB port. The servos move to
 their pulses as soon as the bridge boots and they have power. The older bridge firmware on this board (6 channels,
 joint servos from CH5/CH6) is backed up in [firmware_backups/](firmware_backups/).
 
@@ -125,7 +126,7 @@ bus error per ten frames, 250 kbit/s none. A node on another rate (for example t
 | CAN TX / RX (MCP2551 TXD / RXD) | 25 / 26 |
 | Status LED | 2, the blue on-board LED on most dev boards |
 
-The pins are set at the top of [esp32_wroom_rc_bridge/src/main.cpp](esp32_wroom_rc_bridge/src/main.cpp). Any
+The pins are set at the top of [bridge_s3/src/main.cpp](bridge_s3/src/main.cpp). Any
 other free I/O pins work for the channels, but avoid GPIO0, 2, 5, 12 and 15 (boot strapping pins: a receiver
 driving them can stop the board from booting) and GPIO6-11 (flash). GPIO34 and 35 are
 input only with no internal pull-down: with the receiver unplugged they float, which only shows as `LOST`; a 10k
@@ -238,7 +239,7 @@ CHAIN DISARMED thr 0.00 | pitch  +5.1 (set  +0.0) q   +0.2 r   -0.1 | shift -0.0
 ### Two-link stand test
 
 Setup as flashed on 4 Dec 2026: bridge = S3 SuperMini (chain mode, saved), unit 1 = front C3, unit 2 = rear C3,
-all at 250 kbit/s. Bridge console: `pio device monitor -p COMx` in esp32_wroom_rc_bridge/ (115200); each module's
+all at 250 kbit/s. Bridge console: `pio device monitor -p COMx` in bridge_s3/ (115200); each module's
 console on its own USB port, `s` switches its status line on. The propellers stay on: every powered step is
 clamped or held on a stand, nobody stands in the plane of the props, and the flight battery is connected only for
 the step itself (never while flashing). Ways to stop: `k` on the bridge console, throttle low + yaw left 1 s,
@@ -310,7 +311,7 @@ Every button sends the same line the USB console takes, so the console does ever
 `shape len 0.3`, `shape save`, `heading 0`, `json` (the page's state). A module's own page comes back with a build
 flag: `-DBICOPTER_WEB=1`.
 
-**Flight recorder** ([lib/FlightRecorder](esp32_wroom_rc_bridge/lib/FlightRecorder/FlightRecorder.hpp)): no USB
+**Flight recorder** ([lib/FlightRecorder](bridge_s3/lib/FlightRecorder/FlightRecorder.hpp)): no USB
 cable can stay on in flight, so the bridge records every flight itself. From arming (the master in chain mode, any
 module in single mode) to 2 s after the disarm, 50 samples a second go to a ring in the S3's PSRAM (~138 s; a longer
 flight keeps its last 138 s). After landing, while nothing is armed, the flight is written to the bridge's flash
@@ -344,7 +345,7 @@ Not possible with today's sensors, kept for when they are added:
 ESP32-WROOM-32U (receiver bridge; if the upload stops at `Connecting...`, hold BOOT until it starts):
 
 ```bash
-cd esp32_wroom_rc_bridge
+cd bridge_s3
 pio run -e s3_supermini -t upload --upload-port COMx   # the S3 SuperMini bridge (esp32_wroom for the WROOM-32U)
 pio device monitor -p COMx                            # status line; h = help, mode chain / mode single, k = kill
 ```
@@ -353,7 +354,7 @@ Flight controllers (if the upload does not start, hold BOOT, press RST, release 
 on USB, name the port:
 
 ```bash
-cd esp32s3_supermini
+cd module_c3
 pio run -e supermini -t upload --upload-port COMx   # unit 1
 pio run -e devkit2 -t upload --upload-port COMy     # unit 2
 pio device monitor -p COMx        # 'h' for help, 's' status, 'r' sticks

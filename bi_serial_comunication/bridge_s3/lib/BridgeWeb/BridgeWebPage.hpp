@@ -68,7 +68,7 @@ canvas{width:100%;height:260px;display:block;border:1px solid var(--line);border
 <button onclick="cmd('swap')">swap front/rear</button><button onclick="cmd('defaults')">defaults</button><button class="pri" onclick="cmd('save')">save</button></div>
 <p class="muted" id="lay">-</p></section>
 <section><h2>Joint servos</h2><div class="scroll"><table><tbody id="js"></tbody></table></div>
-<div class="row"><button class="pri" onclick="cmd('joint save')">save joints</button></div><p class="muted">Moves the joint at once (refused while armed).</p></section>
+<div class="row"><button onclick="cmd('joint rc '+(S.jrc?'off':'on'))" id="jrc">source</button><button class="pri" onclick="cmd('joint save')">save joints</button></div><p class="muted">RC source: servos 1-3 (GPIO 2, 3, 4) follow CH5, servos 4-6 (GPIO 5, 6, 7) follow CH6. Console source: each set field moves its joint at once. Switching and setting are refused while armed; save keeps the pulses and the source.</p></section>
 <section class="wide"><h2>Module settings (over CAN)</h2><div class="scroll"><table><thead><tr><th>setting</th><th id="mh0">unit</th><th></th><th id="mh1">unit</th><th></th></tr></thead><tbody id="ms"></tbody></table></div>
 <div class="row" id="mb"></div><p class="muted" id="mr">-</p></section>
 <section><h2>Shape setup</h2><div class="scroll"><table><thead><tr><th>servo</th><th>joint</th><th>axis</th><th>straight us</th><th>deg/us</th><th></th></tr></thead><tbody id="ss"></tbody></table></div>
@@ -114,7 +114,8 @@ function render(){
  $('lay').textContent='front unit '+S.set.front+', rear unit '+S.set.rear;
  $('tpv').textContent=(S.set.pt>=0?'+':'')+f(S.set.pt,2)+'°';$('trv').textContent=(S.set.rt>=0?'+':'')+f(S.set.rt,2)+'°';
  renderRec();
- S.joints.forEach((v,i)=>{const e=$('jv'+i);if(e)e.textContent=v+' us'});
+ S.joints.forEach((v,i)=>{const e=$('jv'+i);if(e)e.textContent=v+' us'+(S.jrc?(i<3?' ← CH5':' ← CH6'):'')});
+ $('jrc').textContent='source: '+(S.jrc?'RC (CH5 / CH6)':'console');$('jrc').className=S.jrc?'pri':'';
  S.units.forEach((u,j)=>MK.forEach((m,i)=>{const e=$('mv'+j+'_'+i);if(e)e.textContent=(u.pm>>i)&1?(+u.par[i]).toPrecision(4):'?'}));
  $('mr').textContent=S.units.map(u=>'unit '+u.id+': '+(u.rep||'-')).join('   |   ');
  $('sj').textContent=S.shape.jy.map((y,i)=>i?`joint ${i}: yaw ${f(y,1)}°, pitch ${f(S.shape.jp[i],1)}°`:'').filter(x=>x).join('  ')+'  (from the servo pulses)';

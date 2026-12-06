@@ -64,7 +64,7 @@ constexpr uint8_t  CH_ROLL = 0, CH_PITCH = 1, CH_THROTTLE = 2, CH_YAW = 3;
 constexpr uint32_t RC_TIMEOUT_US = 100000;  // FS-iA6B pulses every ~20 ms
 constexpr uint32_t SEND_PERIOD_MS = 10;     // single mode: 100 RC frames per second
 
-// Stick handling in chain mode, the same numbers the modules use (esp32s3_supermini/include/Config.hpp)
+// Stick handling in chain mode, the same numbers the modules use (module_c3/include/Config.hpp)
 constexpr int32_t STICK_CENTRE_US = 1500;
 constexpr int32_t STICK_MIN_US = 1000;
 constexpr int32_t STICK_MAX_US = 2000;
@@ -169,6 +169,37 @@ void printJoints()
     logOut.printf("  %u: %u us (GPIO%u)", i + 1, joints.pulseUs(i), joints.pin(i));
   }
   logOut.println();
+  logOut.println(joints.rcMode() ? "joint source: RC - servos 1-3 follow CH5, 4-6 follow CH6 (joint rc off: console)"
+                                 : "joint source: console (joint rc on: servos 1-3 follow CH5, 4-6 follow CH6)");
+}
+
+/**
+ * RC mode: servos 1-3 (GPIO 2, 3, 4) take receiver CH5's pulse, servos 4-6 (GPIO 5, 6, 7) CH6's. A channel that is
+ * not pulsing leaves its servos where they are. Small changes (receiver jitter) are not written.
+ */
+void applyJointRc()
+{
+  constexpr uint8_t  CH5 = 4;
+  constexpr uint8_t  CH6 = 5;
+  constexpr uint16_t MIN_CHANGE_US = 3;
+  if (!joints.rcMode() || (joints.count() == 0))
+  {
+    return;
+  }
+  for (uint8_t i = 0; i < joints.count(); i++)
+  {
+    const uint8_t ch = (i < 3) ? CH5 : CH6;
+    if ((ch >= receiver.count()) || !receiver.channelLive(ch))
+    {
+      continue;
+    }
+    const uint16_t us = constrain(receiver.pulseUs(ch), JointServos::MIN_US, JointServos::MAX_US);
+    const int32_t  change = static_cast<int32_t>(us) - static_cast<int32_t>(joints.pulseUs(i));
+    if ((change >= MIN_CHANGE_US) || (change <= -static_cast<int32_t>(MIN_CHANGE_US)))
+    {
+      joints.set(i, us);
+    }
+  }
 }
 
 void printHelp()
@@ -202,7 +233,29 @@ bool jointCommand(const char* line)
   }
   if (strcmp(a1, "save") == 0)
   {
-    logOut.println(joints.save() ? "joint pulses saved" : "joint save FAILED");
+    logOut.println(joints.save() ? "joint pulses and source saved" : "joint save FAILED");
+    return true;
+  }
+  if (strcmp(a1, "rc") == 0)
+  {
+    if ((a2 == nullptr) || ((strcmp(a2, "on") != 0) && (strcmp(a2, "off") != 0)))
+    {
+      logOut.println("usage: joint rc on | joint rc off");
+      return true;
+    }
+    if (master.armed())
+    {
+      logOut.println("refused: disarm first (switching the source can jump the joints)");
+      return true;
+    }
+    joints.setRcMode(strcmp(a2, "on") == 0);
+    printJoints();
+    logOut.println("(not saved: joint save)");
+    return true;
+  }
+  if (joints.rcMode())
+  {
+    logOut.println("refused: the joints follow CH5 / CH6 - type joint rc off to set them from here");
     return true;
   }
   if (master.armed())
@@ -404,7 +457,7 @@ void buildState(const MasterSticks& sticks)
          u.outFresh ? u.out.escLeftUs : 0, u.outFresh ? u.out.escRightUs : 0, u.outFresh ? u.out.servoLeftUs : 0,
          u.outFresh ? u.out.servoRightUs : 0, u.outFresh ? u.out.rollDeg : u.tm.rollDeg);
   }
-  jadd("],\"joints\":[");
+  jadd("],\"jrc\":%d,\"joints\":[", joints.rcMode() ? 1 : 0);
   for (uint8_t i = 0; i < joints.count(); i++)
   {
     jadd("%s%u", i ? "," : "", joints.pulseUs(i));
@@ -673,6 +726,14 @@ void loop()
     recorder.record(buildSample(sticks, armedNow), armedNow, master.lastEvent(), fillRecHeader);
   }
   recorder.service(!armedNow);
+
+  // Joint servos from CH5 / CH6 (RC mode), at the receiver's own rate
+  static uint32_t nextJointMs = 0;
+  if (static_cast<int32_t>(nowMs - nextJointMs) >= 0)
+  {
+    nextJointMs = nowMs + 20;
+    applyJointRc();
+  }
   master.setArmInhibit(recorder.armInhibit());
 
   // Control panel: shape from the joint pulses, then the state snapshot, 5 times a second
