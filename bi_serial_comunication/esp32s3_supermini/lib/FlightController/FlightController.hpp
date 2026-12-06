@@ -7,6 +7,13 @@
  * Roll is held by the motors, pitch and yaw by the tilt servos (see BiCopterMixer).
  * While disarmed the same control law runs with the I terms off and the motors held OFF, so the
  * servos react to sticks and to tilting the frame by hand: an easy way to check directions.
+ *
+ * Two modes, picked from what arrives on the CAN bus, and changed only while not armed:
+ *  - STANDALONE: RC frames from the bridge; the module flies itself as a bicopter (everything above).
+ *  - ACTUATOR:   setpoints from the chain master (common/ChainLink). The module is one thrust module of the
+ *                joined chain: it holds only its own roll on its swivel around the link tube (same roll loop,
+ *                angle from the master), takes throttle and the two servo commands from the master, and arms /
+ *                disarms when the master says so. It cuts the motors when the setpoints stop for 100 ms.
  */
 #pragma once
 
@@ -77,13 +84,21 @@ enum class FlightState : uint8_t
   FAULT,     // IMU failure: motors off until reboot
 };
 
+enum class ControlMode : uint8_t
+{
+  STANDALONE,  // RC frames: flies itself as a bicopter
+  ACTUATOR,    // chain master setpoints: holds its own roll, the master does the rest
+};
+
 struct FlightTelemetry
 {
   FlightState  state;
+  ControlMode  mode;
   const char*  armBlock;  // why arming is refused right now, nullptr if it would arm
   float        rollDeg;   // level corrected
   float        pitchDeg;
-  float        gyroDps[3];  // body roll, pitch, yaw rates
+  float        gyroDps[3];      // body roll, pitch, yaw rates
+  float        gyroFiltDps[3];  // the same through the loop filters (what the rate PIDs and the master see)
   float        accelG[3];
   float        rateSetDps[3];
   float        command[3];  // roll, pitch, yaw outputs to the mixer
@@ -113,8 +128,8 @@ public:
   /** Seeds the attitude and measures the accel Z offset. Call after gyro calibration, model still. */
   void start();
 
-  /** One control step. */
-  void update(const SerialRcInput& receiver, float dt, uint32_t nowMs);
+  /** One control step: RC sticks or chain master setpoints from the CAN link, whichever is arriving. */
+  void update(const CanLink& link, float dt, uint32_t nowMs);
 
   void forceDisarm(const char* reason);
 
@@ -126,6 +141,7 @@ public:
 
   bool isArmed() const { return m_state == FlightState::ARMED; }
   FlightState state() const { return m_state; }
+  ControlMode mode() const { return m_mode; }
   const FlightTelemetry& telemetry() const { return m_telemetry; }
 
   /** Latest event text and a counter that increments on each new event (for the console). */
@@ -134,6 +150,9 @@ public:
   float accelZOffsetG() const { return m_accelZOffsetG; }
 
   static const char* stateName(FlightState state);
+  static const char* modeName(ControlMode mode);
+  /** Why arming is refused, as a chainlink::ArmBlock code for the bridge's control panel. */
+  static uint8_t armBlockCode(const FlightTelemetry& telemetry);
 
   // ---- Live tuning (axis 0 roll, 1 pitch, 2 yaw) ----
   void setRateGains(uint8_t axis, float p, float i, float d);
@@ -154,6 +173,13 @@ private:
   void runStateMachine(const Sticks& sticks, uint32_t nowMs);
   void runControl(const Sticks& sticks, float dt);
   const char* armBlockReason(const Sticks& sticks) const;
+  // Actuator mode (chain master)
+  void selectMode(const CanLink& link);
+  void runActuatorStateMachine(const CanLink& link, uint32_t nowMs);
+  void runActuatorControl(const chainlink::Setpoint& setpoint, bool fresh, float dt);
+  const char* actuatorArmBlock(const CanLink& link) const;
+  void fillTelemetry(float roll, float pitch, const float (&rateSet)[3], const float (&command)[3],
+                     const float (&gyroFilt)[3], float throttle);
   void arm();
   void disarm(FlightState next, const char* reason);
   void setEvent(const char* text);
@@ -183,6 +209,8 @@ private:
   FlightTelemetry m_telemetry = {};
 
   FlightState m_state = FlightState::DISARMED;
+  ControlMode m_mode = ControlMode::STANDALONE;
+  bool        m_spArmPrev = true;  // master's ARM flag last tick; true until it has been seen off (no stale arm)
   uint32_t    m_imuFailStreak = 0;
   uint32_t    m_armGestureMs = 0;
   uint32_t    m_disarmGestureMs = 0;

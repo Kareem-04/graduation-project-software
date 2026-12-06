@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BiCopter IMU viewer</title>
+<style>
+  :root { --bg:#12161c; --panel:#1b212a; --line:#2c3542; --text:#e6e9ee; --dim:#8b95a3;
+          --roll:#4fa3ff; --pitch:#ff9f43; --yaw:#7bd88f; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, sans-serif; }
+  header { display:flex; gap:16px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  #status { color:var(--dim); }
+  #status.ok::before { content:"\25CF "; color:var(--yaw); }
+  #status.bad::before { content:"\25CF "; color:#ff6b6b; }
+  main { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:12px; padding:12px 16px; }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; }
+  #view { width:100%; height:60vh; min-height:320px; display:block; border-radius:6px; background:#0d1117; cursor:grab; }
+  .big { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:12px; }
+  .big div { background:#141a21; border-radius:6px; padding:8px; text-align:center; }
+  .big span { display:block; font-size:24px; font-variant-numeric:tabular-nums; font-weight:600; }
+  .big small { color:var(--dim); }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  td { padding:3px 4px; border-bottom:1px solid var(--line); }
+  td:last-child { text-align:right; }
+  button { background:#26303c; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 10px; cursor:pointer; }
+  button:hover { background:#303b49; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin:10px 0; }
+  canvas.chart { width:100%; height:120px; display:block; background:#0d1117; border-radius:6px; margin-top:8px; }
+  #log { height:110px; overflow:auto; font:12px/1.35 ui-monospace, Consolas, monospace; color:var(--dim); white-space:pre-wrap; margin-top:8px; }
+  .legend { color:var(--dim); font-size:12px; margin-top:6px; }
+  .legend b { font-weight:600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>BiCopter IMU viewer</h1>
+  <span id="status" class="bad">waiting for data</span>
+  <span id="rate" style="color:var(--dim)"></span>
+</header>
+<main>
+  <section class="panel">
+    <canvas id="view"></canvas>
+    <div class="legend">Drag to orbit, scroll to zoom. <b style="color:#ff5a5a">Red cone</b> = nose (+X), <b style="color:#4fa3ff">blue</b> motor = left, <b style="color:#ff9f43">orange</b> motor = right, <b style="color:#7bd88f">green arrow</b> = measured acceleration (points up when still).</div>
+    <canvas id="chartAngles" class="chart"></canvas>
+    <div class="legend"><b style="color:var(--roll)">roll</b> / <b style="color:var(--pitch)">pitch</b>, deg, last 10 s (grid every 10 deg)</div>
+    <canvas id="chartRates" class="chart"></canvas>
+    <div class="legend">gyro <b style="color:var(--roll)">roll</b> / <b style="color:var(--pitch)">pitch</b> / <b style="color:var(--yaw)">yaw</b> rate, deg/s, last 10 s (grid every 50 deg/s)</div>
+  </section>
+  <aside class="panel">
+    <div class="big">
+      <div><small>roll</small><span id="roll">--</span></div>
+      <div><small>pitch</small><span id="pitch">--</span></div>
+      <div><small>yaw*</small><span id="yaw">--</span></div>
+    </div>
+    <table>
+      <tr><td>gyro roll / pitch / yaw</td><td id="gyro">--</td></tr>
+      <tr><td>accel x / y / z</td><td id="acc">--</td></tr>
+      <tr><td>|accel|</td><td id="accn">--</td></tr>
+      <tr><td>board time</td><td id="tms">--</td></tr>
+    </table>
+    <div class="row">
+      <button id="resetYaw">Reset yaw</button>
+      <button id="zeroDrift">Zero yaw drift (keep still 2 s)</button>
+      <button id="topView">Top view</button>
+      <button id="sideView">Rear view</button>
+    </div>
+    <div class="legend">Roll and pitch come from the flight controller's attitude filter. *Yaw is only the gyro yaw rate added up here (no compass), so it drifts.</div>
+    <div class="legend" style="margin-top:8px"><b>Direction check</b>: right side down must show <b>+roll</b> and the model's right side going down; nose down must show <b>+pitch</b>; nose turning left must show a positive yaw rate.</div>
+    <div id="log"></div>
+  </aside>
+</main>
+<script>
+"use strict";
+// ---------------------------------------------------------------------------------------------
+//  Data
+// ---------------------------------------------------------------------------------------------
+const HISTORY_S = 10;
+const hist = [];             // {t, roll, pitch, gr, gp, gy}
+let last = null;             // latest sample
+let yawDeg = 0, yawBias = 0, lastT = null;
+let collecting = null;       // zero-drift averaging
+const arrivals = [];
+
+const $ = id => document.getElementById(id);
+const fmt = (v, d = 1, w = 6) => (v >= 0 ? "+" : "") + v.toFixed(d);
+
+const es = new EventSource("/events");
+es.onmessage = e => {
+  const d = JSON.parse(e.data);
+  if (lastT !== null) {
+    let dt = (d.t - lastT) / 1000;
+    if (dt > 0 && dt < 0.5) yawDeg += (d.gy - yawBias) * dt;
+  }
+  lastT = d.t;
+  if (collecting) { collecting.sum += d.gy; collecting.n++; }
+  last = d;
+  const now = performance.now() / 1000;
+  hist.push({ t: now, roll: d.roll, pitch: d.pitch, gr: d.gr, gp: d.gp, gy: d.gy });
+  while (hist.length && hist[0].t < now - HISTORY_S) hist.shift();
+  arrivals.push(now);
+  while (arrivals.length && arrivals[0] < now - 1) arrivals.shift();
+};
+es.addEventListener("status", e => {
+  const s = JSON.parse(e.data);
+  const ok = s.startsWith("connected") && last && performance.now() / 1000 - arrivals[arrivals.length - 1] < 1;
+  $("status").textContent = s + (s.startsWith("connected") && !ok ? " (no samples yet)" : "");
+  $("status").className = ok ? "ok" : "bad";
+});
+es.addEventListener("log", e => {
+  const el = $("log");
+  el.textContent += JSON.parse(e.data) + "\n";
+  if (el.textContent.length > 8000) el.textContent = el.textContent.slice(-6000);
+  el.scrollTop = el.scrollHeight;
+});
+es.onerror = () => { $("status").textContent = "viewer program not running"; $("status").className = "bad"; };
+
+$("resetYaw").onclick = () => { yawDeg = 0; };
+$("zeroDrift").onclick = () => {
+  collecting = { sum: 0, n: 0 };
+  $("zeroDrift").disabled = true;
+  setTimeout(() => {
+    if (collecting.n > 10) yawBias = collecting.sum / collecting.n;
+    collecting = null; yawDeg = 0; $("zeroDrift").disabled = false;
+    $("zeroDrift").textContent = "Zero yaw drift (bias " + yawBias.toFixed(2) + " deg/s)";
+  }, 2000);
+};
+
+// ---------------------------------------------------------------------------------------------
+//  3D model (body frame FLU: +X nose, +Y left, +Z up; units ~metres)
+// ---------------------------------------------------------------------------------------------
+function box(x0, x1, y0, y1, z0, z1, color) {
+  const v = [[x0,y0,z0],[x1,y0,z0],[x1,y1,z0],[x0,y1,z0],[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]];
+  const f = [[0,1,2,3],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]];
+  return f.map(idx => ({ pts: idx.map(i => v[i]), color }));
+}
+function cylinder(cx, cy, z0, z1, r, n, color) {
+  const faces = [], top = [], bot = [];
+  for (let i = 0; i < n; i++) {
+    const a0 = 2 * Math.PI * i / n, a1 = 2 * Math.PI * (i + 1) / n;
+    const p = (a, z) => [cx + r * Math.cos(a), cy + r * Math.sin(a), z];
+    faces.push({ pts: [p(a0, z0), p(a1, z0), p(a1, z1), p(a0, z1)], color });
+    top.push(p(a0, z1)); bot.push(p(a0, z0));
+  }
+  faces.push({ pts: top, color }, { pts: bot, color });
+  return faces;
+}
+function disc(cx, cy, z, r, n, color, alpha) {
+  const pts = [];
+  for (let i = 0; i < n; i++) { const a = 2 * Math.PI * i / n; pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a), z]); }
+  return [{ pts, color, alpha }];
+}
+function cone(x0, x1, r, n, color) {  // along +X, tip at x1
+  const faces = [], base = [];
+  for (let i = 0; i < n; i++) {
+    const a0 = 2 * Math.PI * i / n, a1 = 2 * Math.PI * (i + 1) / n;
+    const p = a => [x0, r * Math.cos(a), r * Math.sin(a)];
+    faces.push({ pts: [p(a0), p(a1), [x1, 0, 0]], color });
+    base.push(p(a0));
+  }
+  faces.push({ pts: base, color });
+  return faces;
+}
+const ARM = 0.25;
+const MODEL = [].concat(
+  box(-0.07, 0.07, -0.045, 0.045, -0.035, 0.03, "#9aa4b2"),     // body / electronics
+  box(-0.012, 0.012, -ARM, ARM, -0.012, 0.012, "#5d6773"),       // arm (motor to motor)
+  box(-0.02, 0.02, ARM - 0.02, ARM + 0.02, -0.03, 0.012, "#5d6773"),   // servo mounts
+  box(-0.02, 0.02, -ARM - 0.02, -ARM + 0.02, -0.03, 0.012, "#5d6773"),
+  cylinder(0, ARM, 0.012, 0.06, 0.028, 14, "#4fa3ff"),           // left motor (+Y)
+  cylinder(0, -ARM, 0.012, 0.06, 0.028, 14, "#ff9f43"),          // right motor (-Y)
+  disc(0, ARM, 0.066, 0.13, 28, "#4fa3ff", 0.18),
+  disc(0, -ARM, 0.066, 0.13, 28, "#ff9f43", 0.18),
+  cone(0.07, 0.15, 0.03, 12, "#ff5a5a")                          // nose
+);
+
+function rotation(rollDeg, pitchDeg, yawDeg) {  // R = Rz(yaw) Ry(pitch) Rx(roll), right handed about FLU axes
+  const r = rollDeg * Math.PI / 180, p = pitchDeg * Math.PI / 180, y = yawDeg * Math.PI / 180;
+  const cr = Math.cos(r), sr = Math.sin(r), cp = Math.cos(p), sp = Math.sin(p), cy = Math.cos(y), sy = Math.sin(y);
+  return [[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+          [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+          [-sp, cp * sr, cp * cr]];
+}
+const mul = (R, v) => [R[0][0]*v[0]+R[0][1]*v[1]+R[0][2]*v[2], R[1][0]*v[0]+R[1][1]*v[1]+R[1][2]*v[2], R[2][0]*v[0]+R[2][1]*v[1]+R[2][2]*v[2]];
+const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const norm = a => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0]/l, a[1]/l, a[2]/l]; };
+
+// Camera orbiting the origin: azimuth 0 = looking from behind the tail (-X) towards the nose
+const cam = { az: -0.55, el: 0.4, dist: 0.75 };
+$("topView").onclick = () => { cam.az = 0; cam.el = 1.5; };
+$("sideView").onclick = () => { cam.az = 0; cam.el = 0.12; };
+
+const view = $("view"), g = view.getContext("2d");
+let drag = null;
+view.addEventListener("pointerdown", e => { drag = { x: e.clientX, y: e.clientY }; view.setPointerCapture(e.pointerId); view.style.cursor = "grabbing"; });
+view.addEventListener("pointermove", e => {
+  if (!drag) return;
+  cam.az -= (e.clientX - drag.x) * 0.008;
+  cam.el = Math.max(-1.4, Math.min(1.55, cam.el + (e.clientY - drag.y) * 0.008));
+  drag = { x: e.clientX, y: e.clientY };
+});
+view.addEventListener("pointerup", () => { drag = null; view.style.cursor = "grab"; });
+view.addEventListener("wheel", e => { e.preventDefault(); cam.dist = Math.max(0.5, Math.min(3, cam.dist * (e.deltaY > 0 ? 1.1 : 0.9))); }, { passive: false });
+
+function fitCanvas(c) {
+  const dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  return { w: c.width, h: c.height, dpr };
+}
+
+function drawScene() {
+  const { w, h, dpr } = fitCanvas(view);
+  g.clearRect(0, 0, w, h);
+  const pos = [-cam.dist * Math.cos(cam.el) * Math.cos(cam.az), -cam.dist * Math.cos(cam.el) * Math.sin(cam.az), cam.dist * Math.sin(cam.el)];
+  const fwd = norm(sub([0, 0, 0], pos));
+  let right = cross(fwd, [0, 0, 1]);
+  if (Math.hypot(...right) < 1e-3) right = [0, -1, 0];
+  right = norm(right);
+  const up = cross(right, fwd);
+  const F = Math.min(w, h) * 0.9;
+  const project = p => {
+    const d = sub(p, pos), z = dot(d, fwd);
+    if (z < 0.05) return null;
+    return [w / 2 + F * dot(d, right) / z, h / 2 - F * dot(d, up) / z, z];
+  };
+
+  // ground grid, world frame
+  const GZ = -0.32;
+  g.lineWidth = 1 * dpr;
+  for (let i = -10; i <= 10; i++) {
+    const s = i / 10;
+    for (const [a, b] of [[[s, -1, GZ], [s, 1, GZ]], [[-1, s, GZ], [1, s, GZ]]]) {
+      const pa = project(a), pb = project(b);
+      if (!pa || !pb) continue;
+      g.strokeStyle = i === 0 ? "#3a4656" : "#222a35";
+      g.beginPath(); g.moveTo(pa[0], pa[1]); g.lineTo(pb[0], pb[1]); g.stroke();
+    }
+  }
+  // world level reference ring (where the arm tips are when level)
+  g.strokeStyle = "#2f3a48"; g.setLineDash([4 * dpr, 4 * dpr]); g.beginPath();
+  for (let i = 0; i <= 48; i++) {
+    const a = 2 * Math.PI * i / 48, p = project([ARM * Math.cos(a), ARM * Math.sin(a), 0]);
+    if (p) { i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]); }
+  }
+  g.stroke(); g.setLineDash([]);
+
+  const d = last || { roll: 0, pitch: 0, ax: 0, ay: 0, az: 1 };
+  const R = rotation(d.roll, d.pitch, yawDeg);
+  const light = norm([-0.4, 0.3, 1]);
+
+  // shadow on the ground (body outline projected straight down)
+  g.fillStyle = "rgba(0,0,0,0.35)";
+  for (const f of MODEL) {
+    if (f.alpha) continue;
+    const pts = f.pts.map(p => { const q = mul(R, p); return project([q[0], q[1], GZ]); });
+    if (pts.some(p => !p)) continue;
+    g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath(); g.fill();
+  }
+
+  // faces, far to near
+  const faces = [];
+  for (const f of MODEL) {
+    const world = f.pts.map(p => mul(R, p));
+    const pts = world.map(project);
+    if (pts.some(p => !p)) continue;
+    const n = norm(cross(sub(world[1], world[0]), sub(world[2], world[0])));
+    const depth = pts.reduce((s, p) => s + p[2], 0) / pts.length;
+    faces.push({ pts, depth, shade: 0.45 + 0.55 * Math.abs(dot(n, light)), color: f.color, alpha: f.alpha });
+  }
+  faces.sort((a, b) => b.depth - a.depth);
+  for (const f of faces) {
+    g.beginPath(); f.pts.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath();
+    g.fillStyle = shade(f.color, f.shade, f.alpha ?? 1);
+    g.fill();
+    if (!f.alpha) { g.strokeStyle = "rgba(0,0,0,0.25)"; g.lineWidth = 0.6 * dpr; g.stroke(); }
+  }
+
+  // measured acceleration (specific force) in the body frame: points up when the model is still
+  const a = mul(R, [d.ax, d.ay, d.az]);
+  const tip = [a[0] * 0.22, a[1] * 0.22, a[2] * 0.22];
+  const p0 = project([0, 0, 0]), p1 = project(tip);
+  if (p0 && p1) {
+    g.strokeStyle = "#7bd88f"; g.lineWidth = 3 * dpr;
+    g.beginPath(); g.moveTo(p0[0], p0[1]); g.lineTo(p1[0], p1[1]); g.stroke();
+    g.fillStyle = "#7bd88f"; g.beginPath(); g.arc(p1[0], p1[1], 4 * dpr, 0, 2 * Math.PI); g.fill();
+  }
+  // L / R labels at the motors
+  g.font = `${12 * dpr}px system-ui`; g.fillStyle = "#e6e9ee";
+  for (const [label, y] of [["L", ARM], ["R", -ARM]]) {
+    const p = project(mul(R, [0, y, 0.1]));
+    if (p) g.fillText(label, p[0] - 4 * dpr, p[1]);
+  }
+}
+
+function shade(hex, k, alpha) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.min(255, ((n >> 16) & 255) * k), gg = Math.min(255, ((n >> 8) & 255) * k), b = Math.min(255, (n & 255) * k);
+  return `rgba(${r | 0},${gg | 0},${b | 0},${alpha})`;
+}
+
+// ---------------------------------------------------------------------------------------------
+//  Strip charts
+// ---------------------------------------------------------------------------------------------
+function drawChart(canvas, series, range, gridStep) {
+  const c = canvas.getContext("2d"), { w, h, dpr } = fitCanvas(canvas);
+  c.clearRect(0, 0, w, h);
+  const now = performance.now() / 1000;
+  const x = t => w * (1 - (now - t) / HISTORY_S), y = v => h / 2 - (v / range) * (h / 2 - 4 * dpr);
+  c.strokeStyle = "#222a35"; c.lineWidth = 1 * dpr;
+  for (let v = -range; v <= range + 1e-9; v += gridStep) { c.beginPath(); c.moveTo(0, y(v)); c.lineTo(w, y(v)); c.stroke(); }
+  c.strokeStyle = "#3a4656"; c.beginPath(); c.moveTo(0, y(0)); c.lineTo(w, y(0)); c.stroke();
+  for (const [key, color] of series) {
+    c.strokeStyle = color; c.lineWidth = 1.6 * dpr; c.beginPath();
+    hist.forEach((s, i) => { const yy = y(Math.max(-range, Math.min(range, s[key]))); i ? c.lineTo(x(s.t), yy) : c.moveTo(x(s.t), yy); });
+    c.stroke();
+  }
+}
+
+function frame() {
+  drawScene();
+  drawChart($("chartAngles"), [["roll", "#4fa3ff"], ["pitch", "#ff9f43"]], 45, 10);
+  drawChart($("chartRates"), [["gr", "#4fa3ff"], ["gp", "#ff9f43"], ["gy", "#7bd88f"]], 200, 50);
+  if (last) {
+    $("roll").textContent = fmt(last.roll);
+    $("pitch").textContent = fmt(last.pitch);
+    $("yaw").textContent = fmt(((yawDeg + 540) % 360) - 180, 0);
+    $("gyro").textContent = `${fmt(last.gr)} / ${fmt(last.gp)} / ${fmt(last.gy)} deg/s`;
+    $("acc").textContent = `${fmt(last.ax, 2)} / ${fmt(last.ay, 2)} / ${fmt(last.az, 2)} g`;
+    $("accn").textContent = Math.hypot(last.ax, last.ay, last.az).toFixed(2) + " g";
+    $("tms").textContent = (last.t / 1000).toFixed(1) + " s";
+    $("rate").textContent = arrivals.length + " samples/s";
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

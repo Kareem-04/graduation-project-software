@@ -15,10 +15,13 @@
 class RcPwmInput
 {
 public:
-  static constexpr uint8_t CHANNELS = 4;
+  static constexpr uint8_t CHANNELS = 6;        // most it can measure (6 capture inputs)
+  static constexpr uint8_t STICK_CHANNELS = 4;  // CH1-CH4: signal loss is judged on these only
 
   /** @param timeoutUs  a channel that has not pulsed for this long marks the signal as lost. */
-  bool begin(const uint8_t (&pins)[CHANNELS], uint32_t timeoutUs);
+  /** @param count  channels wired, 4..6 (CH5/CH6 are only measured and shown, never needed). */
+  bool begin(const uint8_t* pins, uint8_t count, uint32_t timeoutUs);
+  uint8_t count() const { return m_count; }
 
   /** Collects new pulses from the interrupts. Call once per control loop. */
   void update();
@@ -28,6 +31,9 @@ public:
 
   /** Unfiltered width of the last edge pair, even if it was rejected. For diagnostics. */
   uint16_t rawUs(uint8_t channel) const { return static_cast<uint16_t>(m_capture[channel].rawWidthUs); }
+
+  /** Channel pulsed within the timeout (pulseUs() keeps the last width after the pulses stop). */
+  bool channelLive(uint8_t channel) const { return (m_liveMask & (1U << channel)) != 0; }
 
   bool signalLost() const { return m_signalLost; }
   bool usingHardwareCapture() const { return m_hardwareCapture; }
@@ -61,8 +67,10 @@ private:
   uint16_t m_history[CHANNELS][3] = {};
   uint8_t  m_historyIndex[CHANNELS] = {};
   uint16_t m_pulseUs[CHANNELS] = {};
+  uint8_t  m_count = 0;
   uint32_t m_timeoutUs = 250000;
   uint32_t m_frames = 0;
+  uint8_t  m_liveMask = 0;  // bit n set: channel n pulsed within the timeout
   bool     m_signalLost = true;
   bool     m_hardwareCapture = false;
 };

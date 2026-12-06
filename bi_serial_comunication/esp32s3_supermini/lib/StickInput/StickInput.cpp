@@ -15,9 +15,9 @@ void StickInput::configure(const StickConfig& config)
   }
 }
 
-const Sticks& StickInput::update(const SerialRcInput& receiver, bool learn, uint32_t nowMs)
+const Sticks& StickInput::update(const CanLink& receiver, bool learn, uint32_t nowMs)
 {
-  for (uint8_t i = 0; i < SerialRcInput::CHANNELS; i++)
+  for (uint8_t i = 0; i < CanLink::CHANNELS; i++)
   {
     m_sticks.rawUs[i] = receiver.pulseUs(i);
   }
@@ -87,7 +87,7 @@ bool StickInput::centresLocked() const
   {
     return true;
   }
-  for (uint8_t i = 0; i < SerialRcInput::CHANNELS; i++)
+  for (uint8_t i = 0; i < CanLink::CHANNELS; i++)
   {
     if ((i != m_config.chThrottle) && !m_centreLocked[i])
     {
@@ -99,7 +99,7 @@ bool StickInput::centresLocked() const
 
 void StickInput::learnCentres(uint32_t nowMs)
 {
-  for (uint8_t i = 0; i < SerialRcInput::CHANNELS; i++)
+  for (uint8_t i = 0; i < CanLink::CHANNELS; i++)
   {
     if ((i == m_config.chThrottle) || m_centreLocked[i])
     {

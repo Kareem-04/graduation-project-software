@@ -270,13 +270,13 @@ void TuningWeb::publish(uint32_t loopHz)
   snap.rcLost = true;
   if (m_radio != nullptr)
   {
-    for (uint8_t i = 0; i < SerialRcInput::CHANNELS; i++)
+    for (uint8_t i = 0; i < CanLink::CHANNELS; i++)
     {
       snap.rcUs[i] = m_radio->pulseUs(i);
     }
     snap.rcLost = m_radio->signalLost();
     snap.rcFrames = m_radio->framesReceived();
-    snap.rcBad = m_radio->badFrames();
+    snap.rcBad = m_radio->busErrors();
     snap.rcMissed = m_radio->missedFrames();
   }
 

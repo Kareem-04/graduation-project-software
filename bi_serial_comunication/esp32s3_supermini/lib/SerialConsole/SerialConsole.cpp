@@ -7,10 +7,11 @@
 namespace
 {
 constexpr uint32_t STREAM_PERIOD_MS = 100;
+constexpr uint32_t VIEW_PERIOD_MS = 20;  // 'v' stream for the live 3D viewer, integers only (cheap on the C3)
 constexpr uint32_t STATUS_PERIOD_MS = 1000;
 }  // namespace
 
-SerialConsole::SerialConsole(FlightController& flight, const SerialRcInput& receiver, const StickInput& sticks,
+SerialConsole::SerialConsole(FlightController& flight, const CanLink& receiver, const StickInput& sticks,
                              BiCopterMixer& mixer, Settings& settings, LoopStats& stats)
   : m_flight(flight), m_receiver(receiver), m_sticks(sticks), m_mixer(mixer), m_settings(settings), m_stats(stats)
 {
@@ -49,7 +50,8 @@ void SerialConsole::update(uint32_t nowMs)
     printf(">> %s", m_flight.lastEvent());
   }
 
-  if ((m_stream != Stream::NONE) && ((nowMs - m_lastStreamMs) >= STREAM_PERIOD_MS))
+  const uint32_t streamPeriodMs = (m_stream == Stream::VIEW) ? VIEW_PERIOD_MS : STREAM_PERIOD_MS;
+  if ((m_stream != Stream::NONE) && ((nowMs - m_lastStreamMs) >= streamPeriodMs))
   {
     m_lastStreamMs = nowMs;
     printStream();
@@ -103,6 +105,10 @@ void SerialConsole::handleCommand(char* line)
   else if (strcmp(line, "f") == 0)
   {
     m_stream = Stream::FLIGHT;
+  }
+  else if (strcmp(line, "v") == 0)
+  {
+    m_stream = Stream::VIEW;
   }
   else if (strcmp(line, "x") == 0)
   {
@@ -208,6 +214,7 @@ void SerialConsole::printHelp()
   printLine(" s           status line on/off (1 Hz)");
   printLine(" i / r / o   stream IMU / radio / outputs (10 Hz)");
   printLine(" f           flight log: angles, rates, commands, outputs (10 Hz)");
+  printLine(" v           live viewer feed (50 Hz, for tools/imu_viewer)");
   printLine(" x           stop all streams");
   printLine(" g           re-calibrate gyro (keep still)        [disarmed]");
   printLine(" l           save current attitude as level        [disarmed]");
@@ -255,14 +262,28 @@ void SerialConsole::printGains()
 void SerialConsole::printStatus()
 {
   const FlightTelemetry& t = m_flight.telemetry();
-  printf("[%s] roll %+5.1f pitch %+5.1f | rx %s (%lu frames, %lu bad, %lu bytes) | loop %lu Hz max %lu us ovr %lu | imu err "
-         "%lu%s%s",
-         FlightController::stateName(t.state), t.rollDeg, t.pitchDeg, m_receiver.signalLost() ? "LOST" : "ok",
-         static_cast<unsigned long>(m_receiver.framesReceived()), static_cast<unsigned long>(m_receiver.badFrames()),
-         static_cast<unsigned long>(m_receiver.bytesReceived()),
-         static_cast<unsigned long>(m_stats.loopHz),
-         static_cast<unsigned long>(m_stats.maxLoopUs), static_cast<unsigned long>(m_stats.overruns),
-         static_cast<unsigned long>(t.imuErrors), t.armBlock ? " | " : "", t.armBlock ? t.armBlock : "");
+  char                   link[112];
+  if (t.mode == ControlMode::ACTUATOR)
+  {
+    // What the chain master asks for: throttle, servo tilt / yaw commands, roll target on the swivel
+    const chainlink::Setpoint& sp = m_receiver.setpoint();
+    snprintf(link, sizeof(link), "master %s%s thr %.2f tilt %+.2f yaw %+.2f roll %+.1f (%lu frames, %lu missed)",
+             m_receiver.setpointFresh() ? "ok" : "LOST", (sp.flags & chainlink::SP_ARM) ? " ARM" : "", sp.throttle,
+             sp.tilt, sp.yaw, sp.rollDeg, static_cast<unsigned long>(m_receiver.setpointFrames()),
+             static_cast<unsigned long>(m_receiver.setpointMissed()));
+  }
+  else
+  {
+    snprintf(link, sizeof(link), "rx %s (%lu frames, %lu missed)", m_receiver.signalLost() ? "LOST" : "ok",
+             static_cast<unsigned long>(m_receiver.framesReceived()),
+             static_cast<unsigned long>(m_receiver.missedFrames()));
+  }
+  printf("[%s%s] roll %+5.1f pitch %+5.1f | %s | CAN %s, %lu bus err | loop %lu Hz max %lu us ovr %lu | imu err %lu%s%s",
+         (t.mode == ControlMode::ACTUATOR) ? "ACT " : "", FlightController::stateName(t.state), t.rollDeg, t.pitchDeg,
+         link, m_receiver.busState(), static_cast<unsigned long>(m_receiver.busErrors()),
+         static_cast<unsigned long>(m_stats.loopHz), static_cast<unsigned long>(m_stats.maxLoopUs),
+         static_cast<unsigned long>(m_stats.overruns), static_cast<unsigned long>(t.imuErrors), t.armBlock ? " | " : "",
+         t.armBlock ? t.armBlock : "");
   m_stats.maxLoopUs = 0;
 }
 
@@ -278,6 +299,16 @@ void SerialConsole::printStream()
              "trust %3.0f%% | gyro err r %+.2f p %+.2f | id 0x%02X zoff %+.2f",
              t.rollDeg, t.pitchDeg, t.gyroDps[0], t.gyroDps[1], t.gyroDps[2], t.accelG[0], t.accelG[1], t.accelG[2], g,
              100.0f * t.accelTrust, t.attBiasDps[0], t.attBiasDps[1], t.imuId, m_flight.accelZOffsetG());
+    }
+    break;
+
+    case Stream::VIEW:
+    {
+      // V ms roll pitch (0.01 deg) | gyro roll pitch yaw (0.1 deg/s) | accel x y z (mg), body frame FLU
+      const auto i = [](float value, float scale) { return static_cast<long>(lroundf(value * scale)); };
+      printf("V %lu %ld %ld %ld %ld %ld %ld %ld %ld", static_cast<unsigned long>(millis()), i(t.rollDeg, 100.0f),
+             i(t.pitchDeg, 100.0f), i(t.gyroDps[0], 10.0f), i(t.gyroDps[1], 10.0f), i(t.gyroDps[2], 10.0f),
+             i(t.accelG[0], 1000.0f), i(t.accelG[1], 1000.0f), i(t.accelG[2], 1000.0f));
     }
     break;
 

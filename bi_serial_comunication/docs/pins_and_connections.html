@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>SAAR - Pins and connections</title>
+<style>
+@page { size: A4; margin: 14mm 13mm 14mm 13mm; }
+* { box-sizing: border-box; }
+body { font: 10pt/1.4 "Segoe UI", Arial, sans-serif; color: #1b1f24; margin: 0; }
+h1 { font-size: 22pt; margin: 0 0 4px; color: #0b3d75; }
+h2 { font-size: 14pt; color: #0b3d75; border-bottom: 2px solid #0b3d75; padding-bottom: 3px; margin: 18px 0 8px; break-after: avoid; }
+h3 { font-size: 11pt; margin: 12px 0 5px; color: #24292f; break-after: avoid; }
+p { margin: 4px 0 6px; }
+.sub { color: #57606a; font-size: 10.5pt; }
+table { border-collapse: collapse; width: 100%; margin: 4px 0 8px; font-size: 9pt; break-inside: auto; }
+tr { break-inside: avoid; }
+th { background: #0b3d75; color: #fff; text-align: left; padding: 4px 6px; font-weight: 600; }
+td { border-bottom: 1px solid #d0d7de; padding: 3.5px 6px; vertical-align: top; }
+tr:nth-child(even) td { background: #f6f8fa; }
+td.g { font-weight: 700; white-space: nowrap; font-family: Consolas, monospace; font-size: 9.5pt; }
+.in { color: #0a7d32; font-weight: 600; } .out { color: #b3261e; font-weight: 600; } .bi { color: #8250df; font-weight: 600; }
+.box { border: 1px solid #d0d7de; border-left: 4px solid #0b3d75; border-radius: 6px; padding: 7px 10px; margin: 8px 0; background: #f6f8fa; break-inside: avoid; }
+.warn { border-left-color: #d97706; background: #fff8eb; }
+.bad { border-left-color: #b3261e; background: #fff1f0; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+svg { display: block; margin: 6px auto; max-width: 100%; }
+svg text { font-family: "Segoe UI", Arial, sans-serif; }
+.pb { break-before: page; }
+code { font-family: Consolas, monospace; font-size: 9pt; background: #eef1f4; padding: 0 3px; border-radius: 3px; }
+.small { font-size: 8.5pt; color: #57606a; }
+ul { margin: 4px 0 6px 18px; padding: 0; } li { margin: 2px 0; }
+</style></head><body>
+
+<h1>SAAR - Pins and Connections</h1>
+<p class="sub">Serial articulated aerial robot, two-link stage. Every input/output pin of the three ESP32 boards, the CAN bus,
+the receiver, servos, ESCs and IMUs. Taken from the firmware as flashed on 6 Dec 2026
+(<code>esp32s3_supermini/include/Config.hpp</code>, <code>esp32_wroom_rc_bridge/src/main.cpp</code>,
+<code>common/ChainLink</code>, <code>common/RcLink</code>).</p>
+
+<h2>1. System overview</h2>
+<svg width="720" height="420" viewBox="0 0 720 420" xmlns="http://www.w3.org/2000/svg">
+ <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#57606a"/></marker></defs>
+ <!-- receiver -->
+ <rect x="10" y="20" width="130" height="62" rx="8" fill="#eef4fb" stroke="#0b3d75"/>
+ <text x="75" y="44" text-anchor="middle" font-size="12" font-weight="700">FS-iA6B</text>
+ <text x="75" y="61" text-anchor="middle" font-size="10">receiver, CH1-CH6 PWM</text>
+ <text x="75" y="75" text-anchor="middle" font-size="9" fill="#57606a">(FS-i6 transmitter)</text>
+ <line x1="140" y1="51" x2="228" y2="51" stroke="#57606a" stroke-width="1.6" marker-end="url(#a)"/>
+ <text x="184" y="45" text-anchor="middle" font-size="9.5">6 x PWM</text>
+ <text x="184" y="65" text-anchor="middle" font-size="9" fill="#57606a">GPIO 8-13</text>
+ <!-- bridge -->
+ <rect x="230" y="12" width="200" height="82" rx="8" fill="#0b3d75"/>
+ <text x="330" y="36" text-anchor="middle" font-size="12.5" font-weight="700" fill="#fff">Bridge / chain master</text>
+ <text x="330" y="53" text-anchor="middle" font-size="10.5" fill="#fff">ESP32-S3 SuperMini</text>
+ <text x="330" y="69" text-anchor="middle" font-size="9.5" fill="#cfe0f5">WiFi panel SAAR-Bridge, 192.168.4.1</text>
+ <text x="330" y="84" text-anchor="middle" font-size="9.5" fill="#cfe0f5">RGB LED GPIO48</text>
+ <!-- joints -->
+ <line x1="430" y1="51" x2="518" y2="51" stroke="#57606a" stroke-width="1.6" marker-end="url(#a)"/>
+ <text x="474" y="45" text-anchor="middle" font-size="9.5">6 x PWM 50 Hz</text>
+ <text x="474" y="65" text-anchor="middle" font-size="9" fill="#57606a">GPIO 2-7</text>
+ <rect x="520" y="20" width="190" height="62" rx="8" fill="#eef4fb" stroke="#0b3d75"/>
+ <text x="615" y="44" text-anchor="middle" font-size="12" font-weight="700">Joint servos 1-6</text>
+ <text x="615" y="61" text-anchor="middle" font-size="10">between the links</text>
+ <text x="615" y="75" text-anchor="middle" font-size="9" fill="#57606a">power from the UBEC</text>
+ <!-- bridge transceiver -->
+ <line x1="310" y1="94" x2="310" y2="128" stroke="#57606a" stroke-width="1.4"/><text x="304" y="115" text-anchor="end" font-size="9">TX 43</text>
+ <line x1="350" y1="94" x2="350" y2="128" stroke="#57606a" stroke-width="1.4"/><text x="356" y="115" font-size="9">RX 44</text>
+ <rect x="275" y="128" width="110" height="36" rx="6" fill="#fff8eb" stroke="#d97706"/>
+ <text x="330" y="150" text-anchor="middle" font-size="11" font-weight="600">MCP2551</text>
+ <line x1="315" y1="164" x2="315" y2="204" stroke="#b3261e" stroke-width="2"/>
+ <line x1="345" y1="164" x2="345" y2="216" stroke="#0b6bcb" stroke-width="2"/>
+ <!-- bus -->
+ <line x1="40" y1="204" x2="690" y2="204" stroke="#b3261e" stroke-width="3"/>
+ <line x1="40" y1="216" x2="690" y2="216" stroke="#0b6bcb" stroke-width="3"/>
+ <text x="40" y="198" font-size="10" fill="#b3261e" font-weight="700">CANH</text>
+ <text x="40" y="232" font-size="10" fill="#0b6bcb" font-weight="700">CANL</text>
+ <rect x="16" y="200" width="18" height="20" fill="#fff" stroke="#24292f"/><text x="25" y="196" text-anchor="middle" font-size="9">120 Ω</text>
+ <rect x="694" y="200" width="18" height="20" fill="#fff" stroke="#24292f"/><text x="703" y="196" text-anchor="middle" font-size="9">120 Ω</text>
+ <text x="520" y="196" text-anchor="middle" font-size="10" font-weight="600">CAN bus 250 kbit/s, twisted pair, common GND</text>
+ <!-- module transceivers -->
+ <line x1="170" y1="204" x2="170" y2="250" stroke="#b3261e" stroke-width="2"/><line x1="200" y1="216" x2="200" y2="250" stroke="#0b6bcb" stroke-width="2"/>
+ <rect x="130" y="250" width="110" height="34" rx="6" fill="#fff8eb" stroke="#d97706"/><text x="185" y="271" text-anchor="middle" font-size="11" font-weight="600">MCP2551</text>
+ <line x1="500" y1="204" x2="500" y2="250" stroke="#b3261e" stroke-width="2"/><line x1="530" y1="216" x2="530" y2="250" stroke="#0b6bcb" stroke-width="2"/>
+ <rect x="460" y="250" width="110" height="34" rx="6" fill="#fff8eb" stroke="#d97706"/><text x="515" y="271" text-anchor="middle" font-size="11" font-weight="600">MCP2551</text>
+ <line x1="170" y1="284" x2="170" y2="314" stroke="#57606a" stroke-width="1.4"/><text x="164" y="303" text-anchor="end" font-size="9">TX 21</text>
+ <line x1="200" y1="284" x2="200" y2="314" stroke="#57606a" stroke-width="1.4"/><text x="206" y="303" font-size="9">RX 20</text>
+ <line x1="500" y1="284" x2="500" y2="314" stroke="#57606a" stroke-width="1.4"/><text x="494" y="303" text-anchor="end" font-size="9">TX 21</text>
+ <line x1="530" y1="284" x2="530" y2="314" stroke="#57606a" stroke-width="1.4"/><text x="536" y="303" font-size="9">RX 20</text>
+ <!-- modules -->
+ <rect x="85" y="314" width="200" height="62" rx="8" fill="#0a7d32"/>
+ <text x="185" y="336" text-anchor="middle" font-size="12.5" font-weight="700" fill="#fff">Unit 2 - FRONT module</text>
+ <text x="185" y="352" text-anchor="middle" font-size="10.5" fill="#fff">ESP32-C3 SuperMini</text>
+ <text x="185" y="367" text-anchor="middle" font-size="9" fill="#d6f5df">MAC ac:27:6e:25:b1:e4</text>
+ <rect x="415" y="314" width="200" height="62" rx="8" fill="#0a7d32"/>
+ <text x="515" y="336" text-anchor="middle" font-size="12.5" font-weight="700" fill="#fff">Unit 1 - REAR module</text>
+ <text x="515" y="352" text-anchor="middle" font-size="10.5" fill="#fff">ESP32-C3 SuperMini</text>
+ <text x="515" y="367" text-anchor="middle" font-size="9" fill="#d6f5df">MAC ac:27:6e:25:f2:30 (new board)</text>
+ <text x="185" y="396" text-anchor="middle" font-size="9.5">MPU6050 · 2 ESC + motors · 2 tilt servos · arming LED</text>
+ <text x="515" y="396" text-anchor="middle" font-size="9.5">MPU6050 · 2 ESC + motors · 2 tilt servos · arming LED</text>
+ <text x="360" y="414" text-anchor="middle" font-size="9" fill="#57606a">Each module sits on a free swivel around its link tube; the bus can take more units (IDs per unit number).</text>
+</svg>
+
+<h3>Boards</h3>
+<table>
+<tr><th>Role</th><th>Board</th><th>MAC address</th><th>Firmware (PlatformIO env)</th><th>CAN unit</th><th>USB port on this PC</th></tr>
+<tr><td><b>Bridge / chain master</b></td><td>ESP32-S3 SuperMini (4 MB flash, 2 MB PSRAM)</td><td>98:c3:77:64:11:08</td><td><code>s3_supermini</code> in esp32_wroom_rc_bridge/</td><td>master</td><td>COM12</td></tr>
+<tr><td><b>Unit 2, FRONT</b></td><td>ESP32-C3 SuperMini</td><td>ac:27:6e:25:b1:e4</td><td><code>supermini2</code> in esp32s3_supermini/</td><td>2</td><td>COM15</td></tr>
+<tr><td><b>Unit 1, REAR</b></td><td>ESP32-C3 SuperMini (replaced 5 Dec 2026; old board ...2c:30)</td><td>ac:27:6e:25:f2:30</td><td><code>supermini</code> in esp32s3_supermini/</td><td>1</td><td>COM16</td></tr>
+</table>
+<p class="small">Front/rear is a bridge setting (<code>units 2 1</code>, saved), not wiring. COM numbers belong to this PC only. Both modules are
+wired identically and run the same firmware; only the unit number differs.</p>
+
+<!-- ============================================================ -->
+<h2 class="pb">2. Bridge - ESP32-S3 SuperMini</h2>
+<table>
+<tr><th>GPIO</th><th>Dir.</th><th>Function</th><th>Connects to</th><th>Signal / notes</th></tr>
+<tr><td class="g">8</td><td class="in">IN</td><td>RC CH1 - roll</td><td>FS-iA6B CH1 signal</td><td rowspan="4">PWM 1000-2000 µs, ~50 Hz, 3.3 V. Measured by MCPWM hardware capture, internal pull-down. All four must pulse, otherwise "radio LOST" and no arming.</td></tr>
+<tr><td class="g">9</td><td class="in">IN</td><td>RC CH2 - pitch</td><td>FS-iA6B CH2 signal</td></tr>
+<tr><td class="g">10</td><td class="in">IN</td><td>RC CH3 - throttle</td><td>FS-iA6B CH3 signal</td></tr>
+<tr><td class="g">11</td><td class="in">IN</td><td>RC CH4 - yaw</td><td>FS-iA6B CH4 signal</td></tr>
+<tr><td class="g">12</td><td class="in">IN</td><td>RC CH5</td><td>FS-iA6B CH5 signal</td><td rowspan="2">Measured and shown on the panel only (not needed to fly).</td></tr>
+<tr><td class="g">13</td><td class="in">IN</td><td>RC CH6</td><td>FS-iA6B CH6 signal</td></tr>
+<tr><td class="g">43</td><td class="out">OUT</td><td>CAN TX (pin marked TX)</td><td>MCP2551 TXD (pin 1)</td><td>3.3 V drive.</td></tr>
+<tr><td class="g">44</td><td class="in">IN</td><td>CAN RX (pin marked RX)</td><td>MCP2551 RXD (pin 4) via divider</td><td>10 kΩ RXD→pin, 20 kΩ pin→GND (RXD is a 5 V output).</td></tr>
+<tr><td class="g">2</td><td class="out">OUT</td><td>Joint servo 1</td><td>servo signal</td><td rowspan="6">50 Hz, 800-2200 µs, start 1500 µs. Held from boot; set with <code>joint &lt;n&gt; &lt;µs&gt;</code>, kept with <code>joint save</code>. Signal only: servo power from the UBEC.</td></tr>
+<tr><td class="g">3</td><td class="out">OUT</td><td>Joint servo 2</td><td>servo signal</td></tr>
+<tr><td class="g">4</td><td class="out">OUT</td><td>Joint servo 3</td><td>servo signal</td></tr>
+<tr><td class="g">5</td><td class="out">OUT</td><td>Joint servo 4</td><td>servo signal</td></tr>
+<tr><td class="g">6</td><td class="out">OUT</td><td>Joint servo 5</td><td>servo signal</td></tr>
+<tr><td class="g">7</td><td class="out">OUT</td><td>Joint servo 6</td><td>servo signal</td></tr>
+<tr><td class="g">48</td><td class="out">OUT</td><td>On-board RGB LED (WS2812)</td><td>on the board</td><td>green slow blink = receiver ok · blue fast = receiver lost · red solid = chain armed.</td></tr>
+<tr><td class="g">USB</td><td class="bi">I/O</td><td>Console + firmware upload</td><td>PC (chip's own USB)</td><td>115200 baud console; commands: <code>h</code> for help.</td></tr>
+<tr><td class="g">5V / GND</td><td>-</td><td>Supply</td><td>UBEC 5 V or USB</td><td>GND common with every board, transceiver, receiver, ESC and servo supply.</td></tr>
+</table>
+<div class="box warn"><b>S3 pins to keep free:</b> GPIO0, 45, 46 (boot strapping) and the flash/PSRAM pins. GPIO3 is also a
+strapping pin (JTAG select); it is safe as the joint-servo output it is now, but nothing may pull it at power-up.</div>
+
+<h3>WiFi control panel (bridge)</h3>
+<table>
+<tr><th>Item</th><th>Value</th></tr>
+<tr><td>Network / password</td><td><b>SAAR-Bridge</b> / <b>saar12345</b>, channel 1, access point on the bridge</td></tr>
+<tr><td>Page</td><td>http://192.168.4.1 - state, arming checklist, radio, trims, flight recorder, modules, settings, console</td></tr>
+<tr><td>Flight logs</td><td>http://192.168.4.1/api/rec?f=0 (newest), f=1 (previous) - CSV</td></tr>
+<tr><td>Modules' own WiFi</td><td>off (built with <code>BICOPTER_WEB=0</code>); everything is set from the bridge over CAN</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2>3. Thrust modules - ESP32-C3 SuperMini (unit 1 and unit 2, identical)</h2>
+<svg width="700" height="270" viewBox="0 0 700 270" xmlns="http://www.w3.org/2000/svg">
+ <rect x="255" y="40" width="190" height="170" rx="10" fill="#0a7d32"/>
+ <text x="350" y="68" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">ESP32-C3</text>
+ <text x="350" y="85" text-anchor="middle" font-size="11" fill="#fff">SuperMini</text>
+ <text x="350" y="195" text-anchor="middle" font-size="9.5" fill="#d6f5df">USB-C: console + upload</text>
+ <!-- left side: IMU + LED -->
+ <rect x="20" y="40" width="150" height="70" rx="7" fill="#eef4fb" stroke="#0b3d75"/>
+ <text x="95" y="62" text-anchor="middle" font-size="12" font-weight="700">MPU6050 IMU</text>
+ <text x="95" y="78" text-anchor="middle" font-size="9.5">I2C 0x68, 400 kHz</text>
+ <text x="95" y="93" text-anchor="middle" font-size="9.5">VCC 3V3 · GND</text>
+ <line x1="170" y1="62" x2="255" y2="62" stroke="#8250df" stroke-width="1.6"/><text x="212" y="57" text-anchor="middle" font-size="10" font-weight="700">SDA · 8</text>
+ <line x1="170" y1="92" x2="255" y2="92" stroke="#8250df" stroke-width="1.6"/><text x="212" y="87" text-anchor="middle" font-size="10" font-weight="700">SCL · 9</text>
+ <rect x="20" y="140" width="150" height="50" rx="7" fill="#eef4fb" stroke="#0b3d75"/>
+ <text x="95" y="161" text-anchor="middle" font-size="12" font-weight="700">Arming LED</text>
+ <text x="95" y="177" text-anchor="middle" font-size="9.5">LED + resistor to GND</text>
+ <line x1="170" y1="165" x2="255" y2="165" stroke="#b3261e" stroke-width="1.6"/><text x="212" y="160" text-anchor="middle" font-size="10" font-weight="700">10</text>
+ <!-- right side: servos & ESCs -->
+ <rect x="530" y="20" width="150" height="40" rx="7" fill="#eef4fb" stroke="#0b3d75"/><text x="605" y="45" text-anchor="middle" font-size="11" font-weight="700">Servo LEFT</text>
+ <rect x="530" y="70" width="150" height="40" rx="7" fill="#eef4fb" stroke="#0b3d75"/><text x="605" y="95" text-anchor="middle" font-size="11" font-weight="700">Servo RIGHT</text>
+ <rect x="530" y="130" width="150" height="40" rx="7" fill="#fff1f0" stroke="#b3261e"/><text x="605" y="155" text-anchor="middle" font-size="11" font-weight="700">ESC LEFT → motor</text>
+ <rect x="530" y="180" width="150" height="40" rx="7" fill="#fff1f0" stroke="#b3261e"/><text x="605" y="205" text-anchor="middle" font-size="11" font-weight="700">ESC RIGHT → motor</text>
+ <line x1="445" y1="55" x2="530" y2="40" stroke="#b3261e" stroke-width="1.6"/><text x="488" y="40" text-anchor="middle" font-size="10" font-weight="700">5</text>
+ <line x1="445" y1="85" x2="530" y2="90" stroke="#b3261e" stroke-width="1.6"/><text x="488" y="80" text-anchor="middle" font-size="10" font-weight="700">1</text>
+ <line x1="445" y1="140" x2="530" y2="150" stroke="#b3261e" stroke-width="1.6"/><text x="488" y="138" text-anchor="middle" font-size="10" font-weight="700">6</text>
+ <line x1="445" y1="175" x2="530" y2="200" stroke="#b3261e" stroke-width="1.6"/><text x="488" y="180" text-anchor="middle" font-size="10" font-weight="700">2</text>
+ <!-- bottom: CAN -->
+ <line x1="330" y1="210" x2="330" y2="236" stroke="#b3261e" stroke-width="1.6"/><text x="324" y="228" text-anchor="end" font-size="10" font-weight="700">TX 21</text>
+ <line x1="370" y1="210" x2="370" y2="236" stroke="#0a7d32" stroke-width="1.6"/><text x="376" y="228" font-size="10" font-weight="700">RX 20</text>
+ <rect x="295" y="236" width="110" height="30" rx="6" fill="#fff8eb" stroke="#d97706"/><text x="350" y="256" text-anchor="middle" font-size="11" font-weight="600">MCP2551 → bus</text>
+ <text x="605" y="240" text-anchor="middle" font-size="9" fill="#57606a">left / right = looking from the rear to the nose</text>
+</svg>
+<table>
+<tr><th>GPIO</th><th>Dir.</th><th>Function</th><th>Connects to</th><th>Signal / notes</th></tr>
+<tr><td class="g">5</td><td class="out">OUT</td><td>Tilt servo LEFT</td><td>servo signal</td><td rowspan="2">100 Hz, 1000-2000 µs, centre 1500 µs + trim (<code>tl</code>/<code>tr</code>); ±400 µs = full tilt (~±40° on MG996R). Power from the UBEC.</td></tr>
+<tr><td class="g">1</td><td class="out">OUT</td><td>Tilt servo RIGHT</td><td>servo signal</td></tr>
+<tr><td class="g">6</td><td class="out">OUT</td><td>ESC LEFT (thruster)</td><td>ESC signal</td><td rowspan="2">400 Hz, 1000 µs off · 1100 µs armed idle · 1950 µs max. ESC power straight from the battery; ESC GND to board GND.</td></tr>
+<tr><td class="g">2</td><td class="out">OUT</td><td>ESC RIGHT (thruster)</td><td>ESC signal</td></tr>
+<tr><td class="g">8</td><td class="bi">I/O</td><td>I2C SDA</td><td>MPU6050 SDA</td><td rowspan="2">MPU6050 at 0x68 (AD0 low), 400 kHz, on 3V3 and GND. The sensor's pull-ups hold both high at reset. GPIO8 also drives the on-board blue LED (not usable as LED).</td></tr>
+<tr><td class="g">9</td><td class="bi">I/O</td><td>I2C SCL</td><td>MPU6050 SCL</td></tr>
+<tr><td class="g">21</td><td class="out">OUT</td><td>CAN TX (pin marked TX)</td><td>MCP2551 TXD (pin 1)</td><td>Also prints the boot ROM messages for a few ms after reset (other nodes count a few bus errors then).</td></tr>
+<tr><td class="g">20</td><td class="in">IN</td><td>CAN RX (pin marked RX)</td><td>MCP2551 RXD (pin 4) via divider</td><td>10 kΩ RXD→pin, 20 kΩ pin→GND.</td></tr>
+<tr><td class="g">10</td><td class="out">OUT</td><td>Arming LED</td><td>LED + resistor → GND</td><td>Active high. Solid = armed · slow blink = disarmed · fast = failsafe · very fast = fault / calibrating.</td></tr>
+<tr><td class="g">USB</td><td class="bi">I/O</td><td>Console + upload</td><td>PC (chip's own USB)</td><td>115200; <code>s</code> toggles the status line.</td></tr>
+<tr><td class="g">0, 3, 4, 7</td><td>-</td><td>Free</td><td>-</td><td>Spare GPIOs on this board (GPIO0-10, 20, 21 exist).</td></tr>
+</table>
+<div class="box warn"><b>C3 strapping pins:</b> GPIO2, 8 and 9 (9 = BOOT button: low at reset → upload mode). They are used here for the
+right ESC (pulses only, it never pulls the pin) and the IMU (pulled high by its I2C pull-ups), which is safe. Never put anything that pulls
+them low at power-up on these pins.</div>
+<div class="box"><b>IMU mounting:</b> turned 90° on both units (X arrow towards the right motor): <code>IMU_AXIS_MAP = {{1,0,2},{+1,-1,+1}}</code>.
+After fitting a new board, run a level calibration with the module held truly upright on its swivel (panel → Module settings → level cal).
+Saved level offsets on 6 Dec: unit 2 roll −10.9° / pitch −0.8°, unit 1 roll −2.5° / pitch +1.9° (unit 2's large value should be re-checked).</div>
+
+<!-- ============================================================ -->
+<h2 class="pb">4. CAN bus</h2>
+<h3>MCP2551 transceiver - one per board</h3>
+<div class="grid2">
+<table>
+<tr><th>MCP2551 pin</th><th>Connect to</th></tr>
+<tr><td class="g">1 TXD</td><td>board CAN TX (S3: 43, C3: 21)</td></tr>
+<tr><td class="g">2 VSS</td><td>GND</td></tr>
+<tr><td class="g">3 VDD</td><td><b>5 V</b> (UBEC or board 5V on USB) - does not work on 3.3 V</td></tr>
+<tr><td class="g">4 RXD</td><td>board CAN RX (S3: 44, C3: 20) <b>through the 10k/20k divider</b></td></tr>
+<tr><td class="g">5 Vref</td><td>not connected</td></tr>
+<tr><td class="g">6 CANL</td><td>bus CANL</td></tr>
+<tr><td class="g">7 CANH</td><td>bus CANH</td></tr>
+<tr><td class="g">8 Rs ("S")</td><td><b>straight to GND</b> (high-speed). Floating: receives, but never transmits</td></tr>
+</table>
+<svg width="330" height="190" viewBox="0 0 330 190" xmlns="http://www.w3.org/2000/svg">
+ <text x="165" y="16" text-anchor="middle" font-size="11" font-weight="700">RXD level divider (5 V → 3.3 V)</text>
+ <rect x="10" y="40" width="80" height="34" rx="5" fill="#fff8eb" stroke="#d97706"/><text x="50" y="61" text-anchor="middle" font-size="10.5" font-weight="600">MCP2551 RXD</text>
+ <line x1="90" y1="57" x2="120" y2="57" stroke="#24292f" stroke-width="1.5"/>
+ <rect x="120" y="49" width="50" height="16" fill="#fff" stroke="#24292f"/><text x="145" y="61" text-anchor="middle" font-size="10">10 kΩ</text>
+ <line x1="170" y1="57" x2="210" y2="57" stroke="#24292f" stroke-width="1.5"/><circle cx="210" cy="57" r="3" fill="#24292f"/>
+ <line x1="210" y1="57" x2="240" y2="57" stroke="#24292f" stroke-width="1.5"/>
+ <rect x="240" y="40" width="82" height="34" rx="5" fill="#eef4fb" stroke="#0b3d75"/><text x="281" y="55" text-anchor="middle" font-size="10" font-weight="600">ESP32 RX</text><text x="281" y="68" text-anchor="middle" font-size="9">S3: 44 · C3: 20</text>
+ <line x1="210" y1="57" x2="210" y2="95" stroke="#24292f" stroke-width="1.5"/>
+ <rect x="202" y="95" width="16" height="44" fill="#fff" stroke="#24292f"/><text x="226" y="121" font-size="10">20 kΩ</text>
+ <line x1="210" y1="139" x2="210" y2="160" stroke="#24292f" stroke-width="1.5"/>
+ <line x1="196" y1="160" x2="224" y2="160" stroke="#24292f" stroke-width="2"/><line x1="201" y1="165" x2="219" y2="165" stroke="#24292f" stroke-width="2"/><line x1="206" y1="170" x2="214" y2="170" stroke="#24292f" stroke-width="2"/>
+ <text x="210" y="185" text-anchor="middle" font-size="9.5">GND</text>
+ <text x="60" y="120" font-size="9.5" fill="#57606a">5 V × 20/(10+20) = 3.3 V</text>
+</svg>
+</div>
+<div class="box"><b>Bus wiring:</b> CANH to CANH and CANL to CANL on every board, as a twisted pair. One <b>120 Ω</b> resistor between CANH
+and CANL at <b>each of the two ends</b> of the bus (the modules have none fitted), so CANH-CANL measures ~60 Ω with the power off.
+All grounds connected. Bit rate <b>250 kbit/s</b> on every node (500 kbit/s gave ~1 error per 10 frames on this wiring). A node on another
+bit rate (e.g. the can_test sketch at 500k) floods the bus with errors.</div>
+
+<h3>Messages on the bus (standard 11-bit IDs, 8 data bytes)</h3>
+<table>
+<tr><th>ID</th><th>From → to</th><th>Rate</th><th>Content</th></tr>
+<tr><td class="g">0x080</td><td>bridge → all modules</td><td>100 Hz</td><td>RC frame (single mode): seq, flags (receiver lost), CH1-CH4 as 12-bit µs</td></tr>
+<tr><td class="g">0x090 + unit</td><td>bridge → module</td><td>200 Hz</td><td>Chain setpoint: ARM flag, throttle, tilt, yaw command, roll target</td></tr>
+<tr><td class="g">0x0A0 + unit</td><td>module → bridge</td><td>250 Hz</td><td>Telemetry: ARMED/READY/FAILSAFE/FAULT, pitch, pitch rate, yaw rate, roll</td></tr>
+<tr><td class="g">0x0B0 + unit</td><td>bridge → module</td><td>on request</td><td>Settings request: get / set / save / level cal / gyro cal / defaults</td></tr>
+<tr><td class="g">0x0C0 + unit</td><td>module → bridge</td><td>on request</td><td>Settings reply: status and the value in use</td></tr>
+<tr><td class="g">0x0D0 + unit</td><td>module → bridge</td><td>5 Hz</td><td>Status: mode, state, why it would not arm, loop rate, gyro calibrated</td></tr>
+<tr><td class="g">0x0E0 + unit</td><td>module → bridge</td><td>50 Hz</td><td>Outputs: ESC L/R and servo L/R pulses (12 bit each), roll at 0.01° - flight recorder</td></tr>
+</table>
+<p class="small">Unit 1 uses 0x091, 0x0A1, ... and unit 2 0x092, 0x0A2, ... . Lower IDs win arbitration, so the RC frame and setpoints have priority.
+Safety: a module cuts its motors after 100 ms without setpoints; the bridge disarms everything when a module's telemetry stops for 100 ms.</p>
+
+<!-- ============================================================ -->
+<h2 class="pb">5. Receiver, power and grounds</h2>
+<h3>FS-iA6B receiver → bridge</h3>
+<table>
+<tr><th>Receiver port</th><th>Bridge GPIO</th><th>Use</th></tr>
+<tr><td>CH1 signal</td><td class="g">8</td><td>roll stick</td></tr>
+<tr><td>CH2 signal</td><td class="g">9</td><td>pitch stick</td></tr>
+<tr><td>CH3 signal</td><td class="g">10</td><td>throttle (arm: low + yaw right &gt;1800 µs for 1 s)</td></tr>
+<tr><td>CH4 signal</td><td class="g">11</td><td>yaw (disarm: throttle low + yaw left &lt;1150 µs for 1 s)</td></tr>
+<tr><td>CH5 / CH6 signal</td><td class="g">12 / 13</td><td>shown on the panel only</td></tr>
+<tr><td>+ / −</td><td>5 V / GND</td><td>receiver power (UBEC, or the bridge's 5 V on USB); 3.3 V signal outputs</td></tr>
+</table>
+<div class="box warn">Set the FS-i6 <b>failsafe</b> so the throttle channel drops below <b>975 µs</b> when the radio link is lost: the bridge
+treats that as "receiver failsafe" and disarms. The receiver keeps sending pulses after the link drops, so this setting is what makes failsafe work.</div>
+
+<h3>Power and grounds</h3>
+<table>
+<tr><th>Load</th><th>Supply</th><th>Notes</th></tr>
+<tr><td>ESCs + motors (4)</td><td>flight battery, direct</td><td>Only the ESC signal + GND go to the C3.</td></tr>
+<tr><td>Tilt servos (4) and joint servos (6)</td><td>UBEC 5-6 V</td><td>Never from a board's 3V3/5V pin.</td></tr>
+<tr><td>MCP2551 transceivers (3)</td><td>5 V</td><td>Does not work on 3.3 V.</td></tr>
+<tr><td>ESP32 boards (3)</td><td>5 V pin (UBEC) or USB</td><td>The C3 also powers its MPU6050 from 3V3.</td></tr>
+<tr><td>MPU6050 (2)</td><td>C3 3V3</td><td></td></tr>
+<tr><td>Receiver</td><td>5 V</td><td></td></tr>
+</table>
+<div class="box"><b>One common ground:</b> every board, every transceiver, the receiver, the ESCs and the servo supply. A missing ground
+shows as CAN errors or jittering servos. ESP32 inputs are <b>not 5 V tolerant</b>: only the RXD divider brings a 5 V signal in.</div>
+
+<h3>Cable routing on the test rig</h3>
+<ul>
+<li>Bring power and bus cables to the flying robot <b>from above</b> (along a safety string) with a loose loop, not from the floor: a hanging bundle pulls the robot sideways.</li>
+<li>Keep CANH/CANL twisted and away from the motor phase wires.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2>6. Signal summary</h2>
+<table>
+<tr><th>Signal</th><th>Rate</th><th>Range</th><th>Pins</th></tr>
+<tr><td>RC receiver channels (in)</td><td>~50 Hz</td><td>1000-2000 µs (failsafe throttle &lt;975 µs)</td><td>S3: 8-13</td></tr>
+<tr><td>Joint servos (out)</td><td>50 Hz</td><td>800-2200 µs, start 1500</td><td>S3: 2-7</td></tr>
+<tr><td>Tilt servos (out)</td><td>100 Hz</td><td>1000-2000 µs, centre 1500 + trim</td><td>C3: 5 (L), 1 (R)</td></tr>
+<tr><td>ESCs (out)</td><td>400 Hz</td><td>1000 off / 1100 idle / 1950 max</td><td>C3: 6 (L), 2 (R)</td></tr>
+<tr><td>IMU I2C</td><td>400 kHz, read at 500 Hz</td><td>MPU6050 0x68</td><td>C3: 8 SDA, 9 SCL</td></tr>
+<tr><td>CAN</td><td>250 kbit/s</td><td>standard IDs, 8 bytes</td><td>S3: 43/44 · C3: 21/20</td></tr>
+<tr><td>Control loops</td><td>module 500 Hz · bridge 200 Hz</td><td></td><td></td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 class="pb">Appendix - other boards in the code</h2>
+<p>Not in use on the robot now, kept so they can be swapped back in.</p>
+<div class="grid2">
+<div>
+<h3>ESP32-WROOM-32U - first bridge (env <code>esp32_wroom</code>)</h3>
+<table>
+<tr><th>GPIO</th><th>Function</th></tr>
+<tr><td class="g">33</td><td>RC CH1 roll (in)</td></tr>
+<tr><td class="g">32</td><td>RC CH2 pitch (in)</td></tr>
+<tr><td class="g">35</td><td>RC CH3 throttle (in, input-only, no pull-down: 10k to GND advised)</td></tr>
+<tr><td class="g">34</td><td>RC CH4 yaw (in, input-only, no pull-down: 10k to GND advised)</td></tr>
+<tr><td class="g">25 / 26</td><td>CAN TX / RX (RX via divider)</td></tr>
+<tr><td class="g">2</td><td>blue on-board LED</td></tr>
+</table>
+<p class="small">No joint servos on this board. Avoid GPIO0, 2, 5, 12, 15 (strapping) and 6-11 (flash).</p>
+</div>
+<div>
+<h3>ESP32 DevKit - alternative unit 2 (env <code>devkit2</code>)</h3>
+<table>
+<tr><th>GPIO</th><th>Function</th></tr>
+<tr><td class="g">19 / 18</td><td>ESC left / right</td></tr>
+<tr><td class="g">16 / 17</td><td>Servo left / right</td></tr>
+<tr><td class="g">21 / 22</td><td>MPU6050 SDA / SCL</td></tr>
+<tr><td class="g">25 / 26</td><td>CAN TX / RX (RX via divider)</td></tr>
+<tr><td class="g">2</td><td>blue on-board LED</td></tr>
+</table>
+<p class="small">Outputs on MCPWM (LEDC writes blocked up to 20 ms on the classic ESP32).</p>
+</div>
+</div>
+
+<h2>Status on 6 Dec 2026</h2>
+<ul>
+<li>Bridge and unit 2: on the bus, 0 errors. Unit 1 (new board): firmware runs, but its CAN receiver saw ~1800 bus errors/s and no frames at the last check - check its MCP2551 wiring (CANH/CANL, 5 V, GND, Rs to GND, TX 21 / RX 20).</li>
+<li>Bridge settings: chain mode, front = unit 2, rear = unit 1, pitch and yaw loops on, yaw output reversed (<code>yrev 1</code>), throttle cap 0.80, trims 0.</li>
+</ul>
+<p class="small">Generated from the project firmware and README. Source of this document: bi_serial_comunication/docs/pins_and_connections.html.</p>
+</body></html>

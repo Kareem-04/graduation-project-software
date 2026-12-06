@@ -9,7 +9,7 @@
 
 #include <Arduino.h>
 #include "FlightController.hpp"
-#include "SerialRcInput.hpp"
+#include "CanLink.hpp"
 #include "StickInput.hpp"
 #include "BiCopterMixer.hpp"
 #include "Settings.hpp"
@@ -24,7 +24,7 @@ struct LoopStats
 class SerialConsole
 {
 public:
-  SerialConsole(FlightController& flight, const SerialRcInput& receiver, const StickInput& sticks, BiCopterMixer& mixer,
+  SerialConsole(FlightController& flight, const CanLink& receiver, const StickInput& sticks, BiCopterMixer& mixer,
                 Settings& settings, LoopStats& stats);
 
   void begin(const char* banner);
@@ -51,7 +51,8 @@ private:
     IMU,
     RC,
     OUTPUTS,
-    FLIGHT
+    FLIGHT,
+    VIEW  // compact attitude/IMU lines at 50 Hz for tools/imu_viewer
   };
 
   void handleCommand(char* line);
@@ -70,7 +71,7 @@ private:
   uint16_t                  m_txTail = 0;  // next byte to send
 
   FlightController& m_flight;
-  const SerialRcInput& m_receiver;
+  const CanLink& m_receiver;
   const StickInput& m_sticks;
   BiCopterMixer&    m_mixer;
   Settings&         m_settings;

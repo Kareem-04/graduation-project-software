@@ -2,7 +2,7 @@
  * @file   PwmOutput.hpp
  * @brief  One servo/ESC pulse output, commanded in microseconds.
  *
- * ESP32-S3: an LEDC channel (14 bit, ~0.15 us steps at 400 Hz).
+ * ESP32-S3 and ESP32-C3 (no MCPWM on the C3): an LEDC channel (14 bit, ~0.15 us steps at 400 Hz).
  * Classic ESP32: the MCPWM peripheral (1 us steps). There the LEDC write blocked for up to ~20 ms on one channel
  * (measured: the 500 Hz loop fell to 50-340 Hz), while an MCPWM compare value is a register write that takes
  * effect at the start of the next pulse and never waits. Outputs with the same frequency share one MCPWM timer
@@ -30,7 +30,7 @@ public:
   uint16_t lastUs() const { return m_lastUs; }
 
 private:
-  static constexpr uint8_t RESOLUTION_BITS = 14;  // ESP32-S3 LEDC maximum, 0.15 us steps at 400 Hz
+  static constexpr uint8_t RESOLUTION_BITS = 14;  // LEDC maximum on the S3 and C3, 0.15 us steps at 400 Hz
 
   uint8_t  m_pin = 0;
   uint32_t m_periodUs = 20000;

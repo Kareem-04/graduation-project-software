@@ -1,0 +1,39 @@
+/**
+ * @file   JointServos.hpp
+ * @brief  The chain's joint servos, driven by the bridge: each one holds the pulse width set from the bridge console
+ *         (saved in the bridge's flash, Preferences "joints"), 50 Hz, from boot on.
+ *
+ * For the two-link line test the joint must stay straight: set each servo to the pulse that holds it straight and save.
+ * Later the chain master will set them from the shape planner. Pulses are limited to MIN_US..MAX_US.
+ */
+#pragma once
+
+#include <Arduino.h>
+
+class JointServos
+{
+public:
+  static constexpr uint8_t  MAX = 6;
+  static constexpr uint16_t MIN_US = 800;
+  static constexpr uint16_t MAX_US = 2200;
+  static constexpr uint16_t DEFAULT_US = 1500;
+
+  /** Loads the saved pulses (1500 us if none) and starts the outputs. @return false if an output failed to start. */
+  bool begin(const uint8_t* pins, uint8_t count);
+
+  uint8_t  count() const { return m_count; }
+  uint8_t  pin(uint8_t index) const { return m_pins[index]; }
+  uint16_t pulseUs(uint8_t index) const { return m_us[index]; }
+
+  /** Sets one servo (0-based) and applies it at once. @return false for a bad index (the pulse is clamped). */
+  bool set(uint8_t index, uint16_t pulseUs);
+
+  bool save() const;
+
+private:
+  void write(uint8_t index);
+
+  uint8_t  m_pins[MAX] = {};
+  uint16_t m_us[MAX] = {};
+  uint8_t  m_count = 0;
+};

@@ -195,10 +195,10 @@ background:#111827;color:#fff;font-size:14px;opacity:0;transition:.2s;pointer-ev
 
 <section class="card">
  <div class="head"><h2>Radio <span class="tag" id="rcTag">–</span></h2></div>
- <p class="hint">Channels received over the UART link from the receiver bridge. Each bar spans 1000-2000 µs;
+ <p class="hint">Channels received over the CAN bus from the receiver bridge. Each bar spans 1000-2000 µs;
   the line marks 1500 µs.</p>
  <div id="rcBars"></div>
- <div class="kv"><span class="muted">Link frames · bad · missed</span><span class="num" id="rcStats">–</span></div>
+ <div class="kv"><span class="muted">CAN frames · bus errors · missed</span><span class="num" id="rcStats">–</span></div>
 </section>
 
 <section class="card">

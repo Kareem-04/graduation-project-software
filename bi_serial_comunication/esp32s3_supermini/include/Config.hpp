@@ -24,12 +24,20 @@ namespace cfg
 // ============================================================================
 //  Per-unit hardware: one block per bicopter module of the SAAR chain
 // ============================================================================
-// The build selects the unit with -DBICOPTER_UNIT=n (see platformio.ini: env supermini = unit 1,
-// env devkit2 = unit 2). Everything below this block (gains, filters, limits, failsafe) is shared by all units.
-// All units listen to the same receiver bridge: its TX wire goes to the link input of every flight controller.
+// The build selects the unit with -DBICOPTER_UNIT=n and the board (pin block) with -DBICOPTER_HW=n, which defaults to
+// the unit number (see platformio.ini: env supermini = unit 1 on a C3 SuperMini, supermini2 = unit 2 on a C3
+// SuperMini, devkit2 = unit 2 on an ESP32 DevKit). The unit number is the module's number on the CAN bus (chain mode)
+// and its WiFi name; the board block below holds the pins, LED and sensor mounting. Everything below these blocks
+// (gains, filters, limits, failsafe) is shared by all units.
+// All units share one CAN bus with the receiver bridge (master).
 #ifndef BICOPTER_UNIT
 #define BICOPTER_UNIT 2
 #endif
+#ifndef BICOPTER_HW
+#define BICOPTER_HW BICOPTER_UNIT
+#endif
+#define BICOPTER_STRINGIFY2(x) #x
+#define BICOPTER_STRINGIFY(x)  BICOPTER_STRINGIFY2(x)
 
 // How the sensor is mounted. body_axis[i] = sign[i] * sensor_axis[from[i]]  (0=X, 1=Y, 2=Z)
 // Body frame: X to the nose, Y to the LEFT motor, Z up. Find it with the tilt test (right side down must read
@@ -40,40 +48,54 @@ namespace cfg
 //   X arrow to the LEFT motor,  Y arrow to the TAIL          {{1, 0, 2}, {-1, +1, +1}}
 // The map must be a proper rotation (no mirror), this is checked at compile time.
 
-#if BICOPTER_UNIT == 1
-// ---- Unit 1: ESP32-S3 SuperMini (S3FH4R2: 4 MB flash, 2 MB PSRAM) --------------------------------------------
-inline constexpr char    UNIT_NAME[]     = "unit 1 - ESP32-S3 SuperMini";
+// Status LED kinds (LED_TYPE in each block)
+enum class LedType : uint8_t
+{
+  NONE,         // no status LED, PIN_LED is not used
+  ACTIVE_HIGH,  // plain LED, lit when the pin is high
+  ACTIVE_LOW,   // plain LED between 3V3 and the pin, lit when the pin is low
+  RGB,          // WS2812 RGB LED
+};
+
+#if BICOPTER_HW == 1
+// ---- Board 1: ESP32-C3 SuperMini (single core RISC-V, 160 MHz, 4 MB flash in the chip, native USB) ------------
+// Units 1 (front) and 2 (rear) of the chain, both wired the same (checked 5 Dec 2026). Board pins: GPIO0-10,
+// 20 (marked RX) and 21 (marked TX). GPIO2, 8 and 9 are boot strapping pins (9 is the BOOT button, low at reset =
+// upload mode): the right ESC on GPIO2 only takes pulses, it does not pull the pin at reset.
+#define BICOPTER_HW_NAME "ESP32-C3 SuperMini"
+// The C3's usual I2C pins. Both are strapping pins; the sensor's I2C pull-ups keep them high at reset.
 inline constexpr uint8_t PIN_IMU_SDA     = 8;
 inline constexpr uint8_t PIN_IMU_SCL     = 9;
 
-inline constexpr uint8_t PIN_SERVO_LEFT  = 3;
-inline constexpr uint8_t PIN_SERVO_RIGHT = 4;
-inline constexpr uint8_t PIN_ESC_LEFT    = 5;
-inline constexpr uint8_t PIN_ESC_RIGHT   = 6;
+// Left = left side looking from the rear to the nose (the +Y motor)
+inline constexpr uint8_t PIN_SERVO_LEFT  = 5;
+inline constexpr uint8_t PIN_SERVO_RIGHT = 1;
+inline constexpr uint8_t PIN_ESC_LEFT    = 6;
+inline constexpr uint8_t PIN_ESC_RIGHT   = 2;
 
-// Receiver link from the ESP32-WROOM-32U bridge (common/RcLink/RcLink.hpp).
-//   bridge link 1 (UART0, TX GPIO1)  ->  SuperMini GPIO44 (the pin marked RX)   measured: 100 frames/s, 0 bad
-//   GND                              --  GND, required
-// Nothing is sent back, so no TX pin is driven. The ESP32-S3 can route the UART to any pin. Avoid GPIO0 as the
-// input: it is the BOOT pin, and a low level on it at power-on starts the board in upload mode.
-inline constexpr int8_t  PIN_LINK_RX     = 44;
-inline constexpr int8_t  PIN_LINK_TX     = -1;
+// CAN bus to the bridge (master) and the other modules, MCP2551 transceiver (common/CanBus, common/RcLink):
+//   C3 GPIO21 (marked TX)  ->  MCP2551 TXD
+//   C3 GPIO20 (marked RX)  <-  MCP2551 RXD through a 10k/20k divider (RXD is a 5 V output)
+// GPIO21 also carries the boot ROM's messages for a few ms after a reset: the other nodes count some bus errors then
+// and carry on. The console is the C3's own USB port, not UART0, so both pins are free for CAN.
+inline constexpr int8_t  PIN_CAN_TX      = 21;
+inline constexpr int8_t  PIN_CAN_RX      = 20;
 
-inline constexpr uint8_t PIN_LED         = 48;   // SuperMini on-board RGB LED (WS2812)
-inline constexpr bool    LED_IS_RGB      = true; // false for a plain LED on PIN_LED
+// Arming LED on GPIO10 (added 5 Dec 2026 on both C3s; LED + resistor from GPIO10 to GND, lit when high):
+// solid = ARMED, slow blink = disarmed, fast blink = failsafe, very fast = fault / gyro calibration.
+// (The on-board blue LED is on GPIO8, the I2C data line, so it cannot be used.)
+inline constexpr uint8_t PIN_LED         = 10;
+inline constexpr LedType LED_TYPE        = LedType::ACTIVE_HIGH;
 
-// Measured (tilt test): the sensor is turned 90 deg, X arrow to the RIGHT motor, Y arrow to the NOSE.
-// Right side down read as +40 deg sensor "pitch", nose down as -41 deg sensor "roll".
+// Measured with the tilt test on unit 1 (on the S3 board it had before): the sensor is turned 90 deg, X arrow to the
+// RIGHT motor, Y arrow to the NOSE. Assumed the same on unit 2's C3 (built the same way): check it with the tilt
+// test (right side down = +roll, nose down = +pitch) and give unit 2 its own map here if it differs.
 inline constexpr ImuAxisMap IMU_AXIS_MAP = {{1, 0, 2}, {+1, -1, +1}};
 
-// WiFi tuning page: every unit needs its own network name, and a different channel keeps them apart
-inline constexpr char    WIFI_AP_SSID[]  = "BiCopter-1";
-inline constexpr uint8_t WIFI_AP_CHANNEL = 6;
-
-#elif BICOPTER_UNIT == 2
-// ---- Unit 2: ESP32 DevKit (ESP32-WROOM-32, USB through an FTDI/CP2102/CH340 chip on UART0) ---------------------
-// Pins as wired. GPIO6-11 are the flash, so none of the SuperMini pins could be reused; 21/22 are the usual I2C pins.
-inline constexpr char    UNIT_NAME[]     = "unit 2 - ESP32 DevKit";
+#elif BICOPTER_HW == 2
+// ---- Board 2: ESP32 DevKit (ESP32-WROOM-32, USB through an FTDI/CP2102/CH340 chip on UART0) --------------------
+// Pins as wired. GPIO6-11 are the flash, so the SuperMini pin numbers could not be reused; 21/22 are the usual I2C pins.
+#define BICOPTER_HW_NAME "ESP32 DevKit"
 inline constexpr uint8_t PIN_IMU_SDA     = 21;
 inline constexpr uint8_t PIN_IMU_SCL     = 22;
 
@@ -82,29 +104,58 @@ inline constexpr uint8_t PIN_SERVO_RIGHT = 17;
 inline constexpr uint8_t PIN_ESC_LEFT    = 19;
 inline constexpr uint8_t PIN_ESC_RIGHT   = 18;
 
-// Receiver link: bridge link 2 (UART2 TX, GPIO17) -> the DevKit pin marked RXD (GPIO3). Nothing is sent back.
-// GPIO3 is also the USB console input, so on this unit:
-//  - the link UART takes GPIO3 over: console OUTPUT still works, typed console commands do not (use the web page)
-//  - the USB chip and the bridge both drive GPIO3; it works when the USB chip feeds it through a resistor
-//  - uploads also come in on GPIO3: keep the bridge in reset (or unplug link 2) while flashing this unit
-inline constexpr int8_t  PIN_LINK_RX     = 3;
-inline constexpr int8_t  PIN_LINK_TX     = -1;
+// CAN bus to the bridge (master) and the other modules, MCP2551 transceiver (same wiring as the bridge):
+//   GPIO25 -> MCP2551 TXD,   GPIO26 <- MCP2551 RXD through a 10k/20k divider
+// The USB console (GPIO1/3) is no longer shared with a link: typed commands and uploads work with the bus connected.
+inline constexpr int8_t  PIN_CAN_TX      = 25;
+inline constexpr int8_t  PIN_CAN_RX      = 26;
 
 inline constexpr uint8_t PIN_LED         = 2;    // blue on-board LED of most DevKits
-inline constexpr bool    LED_IS_RGB      = false;
+inline constexpr LedType LED_TYPE        = LedType::ACTIVE_HIGH;
 
 // Measured (tilt test): turned 90 deg like unit 1, X arrow to the RIGHT motor, Y arrow to the NOSE.
 // Right side down read as +25 deg sensor "pitch", nose down as -36 deg sensor "roll".
 inline constexpr ImuAxisMap IMU_AXIS_MAP = {{1, 0, 2}, {+1, -1, +1}};
 
-inline constexpr char    WIFI_AP_SSID[]  = "BiCopter-2";
-inline constexpr uint8_t WIFI_AP_CHANNEL = 11;
-
 #else
-#error "BICOPTER_UNIT has no hardware block in Config.hpp - add one (copy unit 2 and change the pins)"
+#error "BICOPTER_HW has no board block in Config.hpp - add one (copy board 2 and change the pins)"
 #endif
 
+// ---- Unit: name, WiFi tuning network (every unit its own name; a different channel keeps them apart) ----------
+inline constexpr char UNIT_NAME[] = "unit " BICOPTER_STRINGIFY(BICOPTER_UNIT) " - " BICOPTER_HW_NAME;
+#if BICOPTER_UNIT == 1
+inline constexpr char    WIFI_AP_SSID[]  = "BiCopter-1";
+inline constexpr uint8_t WIFI_AP_CHANNEL = 6;
+#elif BICOPTER_UNIT == 2
+inline constexpr char    WIFI_AP_SSID[]  = "BiCopter-2";
+inline constexpr uint8_t WIFI_AP_CHANNEL = 11;
+#else
+#error "BICOPTER_UNIT has no WiFi name in Config.hpp - add one"
+#endif
+static_assert((BICOPTER_UNIT >= 1) && (BICOPTER_UNIT <= 15), "unit numbers 1..15 (CAN IDs of the chain)");
+
 static_assert(isProperRotation(IMU_AXIS_MAP), "IMU_AXIS_MAP is a mirror image - flip the sign of one axis");
+
+// Each GPIO does one job only (catches a pin typed twice when a unit is re-wired). -1 = not used.
+constexpr bool pinsAreDistinct()
+{
+  constexpr int PIN_COUNT = 9;
+  const int     pins[PIN_COUNT] = {PIN_IMU_SDA,  PIN_IMU_SCL,   PIN_SERVO_LEFT, PIN_SERVO_RIGHT,
+                                   PIN_ESC_LEFT, PIN_ESC_RIGHT, PIN_CAN_TX,     PIN_CAN_RX,
+                                   (LED_TYPE == LedType::NONE) ? -1 : PIN_LED};
+  for (int i = 0; i < PIN_COUNT; i++)
+  {
+    for (int j = i + 1; j < PIN_COUNT; j++)
+    {
+      if ((pins[i] >= 0) && (pins[i] == pins[j]))
+      {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+static_assert(pinsAreDistinct(), "two functions share one GPIO in this unit's pin block");
 
 // ============================================================================
 //  Loop timing
@@ -140,7 +191,7 @@ inline constexpr float ATTITUDE_BIAS_LIMIT_DPS = 5.0f;
 inline constexpr float ATTITUDE_ACCEL_LPF_HZ  = 10.0f;
 
 // ============================================================================
-//  Radio - FlySky FS-i6 + FS-iA6/iA6B, 4 channels PWM, measured by the ESP32-WROOM-32U and sent over UART
+//  Radio - FlySky FS-i6 + FS-iA6/iA6B, 4 channels PWM, measured by the ESP32-WROOM-32U and sent over CAN
 // ============================================================================
 // Channel numbers are 0 based. FS-i6 Mode 2 default: CH1 roll(aileron), CH2 pitch(elevator), CH3 throttle, CH4 yaw(rudder)
 inline constexpr uint8_t RC_CH_ROLL     = 0;
@@ -154,7 +205,7 @@ inline constexpr bool RC_REVERSE_ROLL  = false;
 inline constexpr bool RC_REVERSE_PITCH = false;
 inline constexpr bool RC_REVERSE_YAW   = false;
 
-// No valid frame from the bridge for this long = signal lost. Frames come every 10 ms, so 100 ms = 10 missed.
+// No valid CAN frame from the bridge for this long = signal lost. Frames come every 10 ms, so 100 ms = 10 missed.
 inline constexpr uint32_t RC_TIMEOUT_US        = 100000;
 inline constexpr uint16_t RC_STICK_MIN_US      = 1000;
 inline constexpr uint16_t RC_STICK_MAX_US      = 2000;
@@ -178,7 +229,7 @@ inline constexpr uint16_t RC_THROTTLE_MAX_US   = 1950;   // full throttle
 inline constexpr uint16_t RC_FAILSAFE_THROTTLE_US = 975;
 
 // Stick gestures (only 4 channels, so no arm switch). All need throttle LOW.
-inline constexpr uint16_t RC_YAW_ARM_US        = 1850;   // yaw fully RIGHT held -> ARM
+inline constexpr uint16_t RC_YAW_ARM_US        = 1800;   // yaw RIGHT (over 1800 us) held -> ARM
 inline constexpr uint16_t RC_YAW_DISARM_US     = 1150;   // yaw fully LEFT  held -> DISARM
 inline constexpr uint16_t RC_PITCH_GESTURE_US  = 350;    // pitch more than this from centre (disarmed) -> level calibration
 inline constexpr uint32_t ARM_HOLD_MS          = 1000;
@@ -225,7 +276,7 @@ inline constexpr float ANGLE_ACCEL_MAX_ROLL  = 720.0f;  // motors are fast
 inline constexpr float ANGLE_ACCEL_MAX_PITCH = 0.0f;    // plain angle P on pitch, like the simple MG996R builds that fly well
 // Heading hold: with the yaw stick centred the nose is held pointing where it was (deg error * P = deg/s).
 // Stops the slow yaw creep that a rate-only yaw loop allows. 0 = off (yaw rate mode only).
-inline constexpr float HEADING_HOLD_P      = 1.5f;
+inline constexpr float HEADING_HOLD_P      = 0.8f;
 
 // Inner loop: rate error (deg/s) -> normalised output (-1..1)
 // Pitch I limit 0.50: in a logged throttle sweep this model needed ~0.3-0.45 of steady pitch command (motors
@@ -234,15 +285,17 @@ inline constexpr float HEADING_HOLD_P      = 1.5f;
 // The last column is the slew limit of P+D (ArduPilot SMAX), output units per second (1.0 = 35 deg of servo):
 // 2.5/s = ~90 deg/s of servo. Faster P+D swings (an oscillation the MG996R cannot follow) get P and D scaled
 // down automatically, so P can be set for a firm response without the servo limit-cycling. 0 = off.
-//                                   P        I        D        I limit  out limit  D filter Hz  slew max
-inline constexpr PidGains PID_ROLL  = {0.0016f, 0.0030f, 0.00004f, 0.15f,   0.35f,     30.0f,       0.0f};  // motors
+// P, I, D, the angle P values and HEADING_HOLD_P are the gains tuned on the web page and saved on units 1 and 2
+// (boot log, 26 Nov 2026), so a board without saved gains (a new or replaced flight controller) starts with them.
+//                                   P         I        D         I limit  out limit  D filter Hz  slew max
+inline constexpr PidGains PID_ROLL  = {0.00096f, 0.0018f, 0.00002f, 0.15f,   0.35f,     30.0f,       0.0f};  // motors
 // Slew max raised 2.5 -> 8.0 per second (~280 deg/s of servo). The MG996R moves ~350-430 deg/s; at 2.5 the
 // limiter cut P to a fraction whenever a fast correction was needed, so the servos reached the set point late
 // and the model fell over while still "balancing". 8.0 only steps in for a real servo limit cycle.
 // Out limit 1.0 = the full +-40 deg of servo travel (was 0.70 of 350 us = +-24 deg, too little to catch a fall).
 // Simple baseline (slew limiter off, last column 0): working MG996R bicopters run a plain PID with a small I.
-inline constexpr PidGains PID_PITCH = {0.0030f, 0.0015f, 0.0f,     0.50f,   1.00f,     30.0f,       0.0f};  // servos together
-inline constexpr PidGains PID_YAW   = {0.0025f, 0.0030f, 0.0f,     0.30f,   1.00f,     30.0f,       0.0f};  // servos opposite
+inline constexpr PidGains PID_PITCH = {0.0030f,  0.0015f, 0.0f,     0.50f,   1.00f,     30.0f,       0.0f};  // servos together
+inline constexpr PidGains PID_YAW   = {0.00215f, 0.0012f, 0.0f,     0.30f,   1.00f,     30.0f,       0.0f};  // servos opposite
 
 // Filters. MG996R servos cannot follow anything above ~10 Hz; feeding them gyro noise / motor vibration
 // makes them buzz in their gear backlash. Roll is driven by the fast motors so it keeps a higher cutoff.
@@ -306,9 +359,14 @@ inline constexpr uint32_t IMU_FAULT_READS      = 25;      // consecutive failed 
 // ============================================================================
 //  Web tuning page (WiFi access point)
 // ============================================================================
-// Join the WiFi network below with a phone or laptop and open http://192.168.4.1
-// Live attitude, level calibration, servo tilt trims and PID gains. Changes are refused while ARMED.
-inline constexpr bool     WEB_TUNING_ENABLED = true;
+// OFF by default since 5 Dec 2026: the bridge's control panel (WiFi SAAR-Bridge) shows and sets every module over
+// CAN, and without WiFi the single-core C3 keeps its whole core for the control loop. Build with -DBICOPTER_WEB=1 to
+// get the module's own page back: join the WiFi network below and open http://192.168.4.1
+// (live attitude, level calibration, servo tilt trims and PID gains; changes refused while ARMED).
+#ifndef BICOPTER_WEB
+#define BICOPTER_WEB 0
+#endif
+inline constexpr bool     WEB_TUNING_ENABLED = (BICOPTER_WEB != 0);
 // The network name (WIFI_AP_SSID) and channel are set per unit at the top of this file.
 inline constexpr char     WIFI_AP_PASSWORD[] = "bicopter123";  // at least 8 characters
 // Transmit power in quarter dBm, 78 = 19.5 dBm (full). On the PowerFeather 34 (8.5 dBm) was too low:

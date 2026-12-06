@@ -1,9 +1,9 @@
 /**
  * @file   bi_serial_comunication.ino
- * @brief  BiCopter flight controller - one thrust module of the SAAR chain (unit 1: ESP32-S3 SuperMini,
+ * @brief  BiCopter flight controller - one thrust module of the SAAR chain (unit 1: ESP32-C3 SuperMini,
  *         unit 2: ESP32 DevKit, set by BICOPTER_UNIT), MPU6050, 2 x MG996R tilt servos, 2 x ESC.
- *         The FlySky FS-iA6B is read by an ESP32-WROOM-32U, which sends the 4 channels over UART
- *         (../esp32_wroom_rc_bridge, frame format in ../common/RcLink/RcLink.hpp).
+ *         The FlySky FS-iA6B is read by an ESP32-WROOM-32U, which sends the 4 channels over the CAN bus
+ *         (../esp32_wroom_rc_bridge, frame in ../common/RcLink/RcLink.hpp, bus in ../common/CanBus).
  *
  * This file only wires the libraries in lib/ together using the values in include/Config.hpp,
  * and runs the fixed rate control loop. Flight logic lives in lib/FlightController.
@@ -19,11 +19,13 @@
  */
 #include <Arduino.h>
 #include <WiFi.h>
+#include "esp_task.h"
 #include "esp_task_wdt.h"
+#include "esp_timer.h"
 
 #include "Config.hpp"
 #include "Mpu6050.hpp"
-#include "SerialRcInput.hpp"
+#include "CanLink.hpp"
 #include "StickInput.hpp"
 #include "AttitudeEstimator.hpp"
 #include "BiCopterMixer.hpp"
@@ -36,20 +38,20 @@
 #define BICOPTER_ESC_CALIBRATION 0
 #endif
 
-static constexpr char FIRMWARE_BANNER[] = "BiCopter FC v1.1 - receiver over UART";
+static constexpr char FIRMWARE_BANNER[] = "BiCopter FC v1.3 - CAN: standalone or chain actuator mode";
 
 // ---------------------------------------------------------------------------------------------
 //  Objects
 // ---------------------------------------------------------------------------------------------
 static Mpu6050           imu;
-static SerialRcInput     receiver;
+static CanLink           canLink;
 static StickInput        sticks;
 static AttitudeEstimator attitude;
 static BiCopterMixer     mixer;
 static Settings          settings;
 static LoopStats         loopStats = {};
 static FlightController  flight(imu, attitude, sticks, mixer, settings);
-static SerialConsole     console(flight, receiver, sticks, mixer, settings, loopStats);
+static SerialConsole     console(flight, canLink, sticks, mixer, settings, loopStats);
 static TuningWeb         web(flight, mixer, settings);
 
 // ---------------------------------------------------------------------------------------------
@@ -127,14 +129,18 @@ static void writeLed(bool on, uint8_t r, uint8_t g, uint8_t b)
     return;
   }
   last = now;
-  if (cfg::LED_IS_RGB)
+  switch (cfg::LED_TYPE)
   {
-    constexpr uint8_t DIM = 16;  // the WS2812 is very bright at full scale
-    rgbLedWrite(cfg::PIN_LED, on ? r / DIM : 0, on ? g / DIM : 0, on ? b / DIM : 0);
-  }
-  else
-  {
-    digitalWrite(cfg::PIN_LED, on ? HIGH : LOW);
+    case cfg::LedType::RGB:
+    {
+      constexpr uint8_t DIM = 16;  // the WS2812 is very bright at full scale
+      rgbLedWrite(cfg::PIN_LED, on ? r / DIM : 0, on ? g / DIM : 0, on ? b / DIM : 0);
+      break;
+    }
+    case cfg::LedType::ACTIVE_HIGH: digitalWrite(cfg::PIN_LED, on ? HIGH : LOW); break;
+    case cfg::LedType::ACTIVE_LOW: digitalWrite(cfg::PIN_LED, on ? LOW : HIGH); break;
+    case cfg::LedType::NONE:
+    default: break;
   }
 }
 
@@ -169,7 +175,12 @@ static bool calibrateGyro(uint8_t attempts)
       console.printLine("gyro calibrated");
       return true;
     }
-    console.printLine("gyro calibration: model moving or IMU error, retrying - keep it still");
+    char text[160];
+    snprintf(text, sizeof(text),
+             "gyro calibration failed: %u/%u good reads, spread x %.1f y %.1f z %.1f deg/s (max %.1f) - keep it still",
+             imu.lastCalGoodReads(), cfg::GYRO_CAL_SAMPLES, imu.lastCalSpanDps(0), imu.lastCalSpanDps(1),
+             imu.lastCalSpanDps(2), cfg::GYRO_CAL_MAX_MOTION);
+    console.printLine(text);
   }
   return false;
 }
@@ -188,6 +199,309 @@ static void startWatchdog()
 }
 
 // ---------------------------------------------------------------------------------------------
+//  Fixed rate control loop
+// ---------------------------------------------------------------------------------------------
+// Two cores (ESP32, ESP32-S3): loop() runs alone on core 1 and spins until the next tick.
+// One core (ESP32-C3): WiFi and the web page share the core with the control loop. The loop runs in its own task,
+// above the network and web page tasks, is woken by a timer every tick and sleeps in between, so the other tasks
+// get the core without delaying a tick. Arduino's loop task is not used there: on one core it sleeps 5 ms every 2 s.
+static uint32_t s_nextTickUs = 0;  // two cores: when the next tick is due
+static uint32_t s_lastTickUs = 0;  // start of the previous tick, for dt
+
+/** Restarts the tick timing after the loop was blocked on purpose (gyro calibration): no dt jump, no catch-up. */
+static void restartTicks()
+{
+#if CONFIG_FREERTOS_UNICORE
+  ulTaskNotifyTake(pdTRUE, 0);  // forget the ticks that came in while blocked
+#endif
+  s_lastTickUs = micros();
+  s_nextTickUs = s_lastTickUs;
+}
+
+// ---------------------------------------------------------------------------------------------
+//  Settings from the bridge's control panel (CAN, common/ChainLink ID 0x0B0 + unit)
+// ---------------------------------------------------------------------------------------------
+static bool s_canGyroRequest = false;
+
+/** Keys 0-11: rate P, I, D and angle P of roll, pitch, yaw (4 per axis); then trims and level. */
+static float readSetting(uint8_t key)
+{
+  if (key < chainlink::K_TRIM_LEFT_US)
+  {
+    const uint8_t   axis = key / 4;
+    const PidGains& g = flight.rateGains(axis);
+    switch (key % 4)
+    {
+      case 0: return g.kp;
+      case 1: return g.ki;
+      case 2: return g.kd;
+      default: return flight.angleP(axis);
+    }
+  }
+  switch (key)
+  {
+    case chainlink::K_TRIM_LEFT_US: return settings.get().servoTrimLeftUs;
+    case chainlink::K_TRIM_RIGHT_US: return settings.get().servoTrimRightUs;
+    case chainlink::K_LEVEL_ROLL_DEG: return settings.get().levelRollDeg;
+    case chainlink::K_LEVEL_PITCH_DEG: return settings.get().levelPitchDeg;
+    default: return NAN;
+  }
+}
+
+/** Same limits as the console. @return a chainlink::ConfigStatus */
+static uint8_t writeSetting(uint8_t key, float value)
+{
+  if (!isfinite(value))
+  {
+    return chainlink::CFG_BAD_VALUE;
+  }
+  if (key < chainlink::K_TRIM_LEFT_US)
+  {
+    const uint8_t axis = key / 4;
+    const uint8_t which = key % 4;
+    if (which == 3)
+    {
+      // angle P: 0 < P <= 15 for roll and pitch, 0 (heading hold off) .. 15 for yaw
+      if ((value < 0.0f) || (value > 15.0f) || ((axis < 2) && (value == 0.0f)))
+      {
+        return chainlink::CFG_BAD_VALUE;
+      }
+      flight.setAngleP(axis, value);
+      return chainlink::CFG_OK;
+    }
+    if ((value < 0.0f) || (value > ((which == 2) ? 0.01f : 0.05f)))
+    {
+      return chainlink::CFG_BAD_VALUE;
+    }
+    const PidGains& g = flight.rateGains(axis);
+    flight.setRateGains(axis, (which == 0) ? value : g.kp, (which == 1) ? value : g.ki, (which == 2) ? value : g.kd);
+    return chainlink::CFG_OK;
+  }
+  if ((key == chainlink::K_TRIM_LEFT_US) || (key == chainlink::K_TRIM_RIGHT_US))
+  {
+    if ((value < -300.0f) || (value > 300.0f))
+    {
+      return chainlink::CFG_BAD_VALUE;
+    }
+    const StoredSettings& s = settings.get();
+    const int16_t         us = static_cast<int16_t>(lroundf(value));
+    if (key == chainlink::K_TRIM_LEFT_US)
+    {
+      settings.setServoTrims(us, s.servoTrimRightUs);
+    }
+    else
+    {
+      settings.setServoTrims(s.servoTrimLeftUs, us);
+    }
+    mixer.setServoTrims(settings.get().servoTrimLeftUs, settings.get().servoTrimRightUs);
+    return chainlink::CFG_OK;
+  }
+  return chainlink::CFG_BAD_KEY;  // level: read only, set with a level calibration
+}
+
+/** Answers the bridge's settings requests. Everything but reading is refused while armed. */
+static void handleSettingsRequests()
+{
+  chainlink::ConfigMsg request;
+  int                  budget = 4;
+  while ((budget-- > 0) && canLink.takeConfigRequest(request))
+  {
+    chainlink::ConfigMsg reply = request;
+    reply.status = chainlink::CFG_OK;
+    const bool armed = flight.isArmed();
+    if (armed && (request.op != chainlink::CFG_GET))
+    {
+      reply.status = chainlink::CFG_ARMED;
+    }
+    else
+    {
+      switch (request.op)
+      {
+        case chainlink::CFG_GET:
+          reply.status = (request.key < chainlink::KEY_COUNT) ? chainlink::CFG_OK : chainlink::CFG_BAD_KEY;
+          break;
+        case chainlink::CFG_SET:
+          reply.status = (request.key < chainlink::KEY_COUNT) ? writeSetting(request.key, request.value)
+                                                              : static_cast<uint8_t>(chainlink::CFG_BAD_KEY);
+          break;
+        case chainlink::CFG_SAVE:
+          settings.setGains(flight.exportGains());
+          reply.status = settings.save() ? chainlink::CFG_OK : chainlink::CFG_FAILED;
+          break;
+        case chainlink::CFG_LEVEL:  // saves the level at once, like the console's 'l'
+          reply.status = flight.calibrateLevel() ? chainlink::CFG_OK : chainlink::CFG_FAILED;
+          break;
+        case chainlink::CFG_GYRO:
+          s_canGyroRequest = true;
+          break;
+        case chainlink::CFG_DEFAULTS:
+          settings.restoreDefaults();
+          mixer.setServoTrims(0, 0);
+          flight.restoreDefaultGains();
+          break;
+        default: reply.status = chainlink::CFG_BAD_KEY; break;
+      }
+    }
+    reply.value = (reply.key < chainlink::KEY_COUNT) ? readSetting(reply.key) : 0.0f;
+    canLink.sendConfigReply(reply);
+  }
+}
+
+/** One tick of the control loop, nowUs = when the tick started. */
+static void controlStep(uint32_t nowUs)
+{
+  static uint32_t loopCount = 0;
+  static uint32_t rateWindowMs = millis();
+
+  float dt = static_cast<float>(nowUs - s_lastTickUs) * 1e-6f;
+  dt = constrain(dt, 0.0005f, 0.02f);
+  s_lastTickUs = nowUs;
+  const uint32_t nowMs = millis();
+
+  canLink.update();
+
+#if BICOPTER_ESC_CALIBRATION
+  {
+    const uint16_t throttleUs = canLink.pulseUs(cfg::RC_CH_THROTTLE);
+    uint16_t       escUs = cfg::ESC_OFF_US;
+    if (!canLink.signalLost())
+    {
+      escUs = (throttleUs > 1800) ? cfg::ESC_MAX_US : ((throttleUs < 1200) ? cfg::ESC_OFF_US : throttleUs);
+    }
+    mixer.writeEscRaw(escUs);
+  }
+#else
+  flight.update(canLink, dt, nowMs);
+  handleSettingsRequests();
+
+  // Report the attitude to the bridge every 2nd tick (250 Hz), in both modes: the chain master needs it, and the
+  // bridge's control panel shows it in single mode too
+  static uint32_t telemetryTick = 0;
+  if ((++telemetryTick % chainlink::TELEMETRY_DIVIDER) == 0)
+  {
+    const FlightTelemetry& t = flight.telemetry();
+    chainlink::Telemetry   report;
+    report.flags = (t.state == FlightState::ARMED) ? chainlink::TM_ARMED : 0;
+    report.flags |= ((t.state == FlightState::DISARMED) && (t.armBlock == nullptr)) ? chainlink::TM_READY : 0;
+    report.flags |= (t.state == FlightState::FAILSAFE) ? chainlink::TM_FAILSAFE : 0;
+    report.flags |= (t.state == FlightState::FAULT) ? chainlink::TM_FAULT : 0;
+    report.pitchDeg = t.pitchDeg;
+    report.pitchRateDps = t.gyroFiltDps[1];
+    report.yawRateDps = t.gyroFiltDps[2];
+    report.rollDeg = t.rollDeg;
+    canLink.sendTelemetry(report);
+  }
+  // Why the module would or would not arm, for the bridge's control panel: 5 Hz
+  if ((telemetryTick % (cfg::LOOP_HZ / 5)) == 1)
+  {
+    const FlightTelemetry& t = flight.telemetry();
+    chainlink::Status      status;
+    status.mode = (flight.mode() == ControlMode::ACTUATOR) ? 1 : 0;
+    status.state = static_cast<uint8_t>(t.state);
+    status.block = FlightController::armBlockCode(t);
+    status.loopHz = static_cast<uint16_t>(loopStats.loopHz);
+    status.flags = imu.isCalibrated() ? 1 : 0;
+    canLink.sendStatus(status);
+  }
+  // What the module writes to its ESCs and servos, for the bridge's flight recorder: 50 Hz (offset from the
+  // status frame so the two never share a tick)
+  if ((telemetryTick % chainlink::OUTPUTS_DIVIDER) == 5)
+  {
+    const MixerOutputs& o = mixer.outputs();
+    chainlink::Outputs  out;
+    out.escLeftUs = o.escLeftUs;
+    out.escRightUs = o.escRightUs;
+    out.servoLeftUs = o.servoLeftUs;
+    out.servoRightUs = o.servoRightUs;
+    out.rollDeg = flight.telemetry().rollDeg;
+    canLink.sendOutputs(out);
+  }
+
+  web.update(nowMs, loopStats.loopHz);
+
+  // 'g' from the console or the web page, or the boot calibration has not succeeded yet (model was moving)
+  const bool needCalibration = !imu.isCalibrated() && (flight.state() == FlightState::DISARMED);
+  const bool consoleRequest = console.takeGyroCalibrationRequest();
+  const bool webRequest = web.takeGyroCalibrationRequest();
+  const bool canRequest = s_canGyroRequest && !flight.isArmed();
+  s_canGyroRequest = false;
+  if (consoleRequest || webRequest || canRequest || needCalibration)
+  {
+    esp_task_wdt_delete(nullptr);  // calibration blocks ~1 s, disarmed only
+    mixer.safe();
+    if (calibrateGyro(needCalibration ? 1 : 3))
+    {
+      flight.start();
+    }
+    esp_task_wdt_add(nullptr);
+    restartTicks();
+  }
+#endif
+
+  console.update(nowMs);
+  updateLed(nowMs, false);
+
+  // Loop statistics
+  loopCount++;
+  if ((nowMs - rateWindowMs) >= 1000)
+  {
+    loopStats.loopHz = loopCount;
+    loopCount = 0;
+    rateWindowMs = nowMs;
+  }
+  const uint32_t bodyUs = micros() - nowUs;
+  if (bodyUs > loopStats.maxLoopUs)
+  {
+    loopStats.maxLoopUs = bodyUs;
+  }
+
+  esp_task_wdt_reset();
+}
+
+#if CONFIG_FREERTOS_UNICORE
+// Just above the network stack (lwIP, 18) so serving the web page never delays a tick; below the esp_timer task
+// (22) that sends the ticks and the WiFi driver (23). A step takes well under 1 ms of the 2 ms tick, the rest of
+// the core is left to WiFi and the web page task (1).
+static constexpr UBaseType_t CONTROL_TASK_PRIORITY = ESP_TASK_TCPIP_PRIO + 1;
+static TaskHandle_t          s_controlTask = nullptr;
+#endif
+
+/** Starts the fixed rate control loop, the last step of setup(). */
+static void startControlLoop()
+{
+#if CONFIG_FREERTOS_UNICORE
+  // (lambdas, not functions: the .ino converter would declare functions for the two core builds too)
+  const auto controlTask = [](void*)
+  {
+    startWatchdog();  // watches this task: if the ticks stop, the board resets and the outputs go low
+    restartTicks();
+    for (;;)
+    {
+      if (ulTaskNotifyTake(pdTRUE, portMAX_DELAY) > 1)
+      {
+        loopStats.overruns++;  // a tick was missed: the last step or a WiFi burst held the core too long
+      }
+      controlStep(micros());
+    }
+  };
+  esp_timer_create_args_t tickArgs = {};
+  tickArgs.callback = [](void*) { xTaskNotifyGive(s_controlTask); };
+  tickArgs.dispatch_method = ESP_TIMER_TASK;
+  tickArgs.name = "controlTick";
+  esp_timer_handle_t tickTimer = nullptr;
+  if ((xTaskCreate(controlTask, "control", 8192, nullptr, CONTROL_TASK_PRIORITY, &s_controlTask) != pdPASS)
+      || (esp_timer_create(&tickArgs, &tickTimer) != ESP_OK)
+      || (esp_timer_start_periodic(tickTimer, cfg::LOOP_PERIOD_US) != ESP_OK))
+  {
+    console.printLine("CONTROL LOOP FAILED TO START - outputs stay off");
+  }
+#else
+  startWatchdog();  // loop() is the control loop
+  restartTicks();
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------
 //  setup / loop
 // ---------------------------------------------------------------------------------------------
 void setup()
@@ -196,7 +510,7 @@ void setup()
   mixer.begin(mixerConfig());
 
   // 2. Status LED
-  if (!cfg::LED_IS_RGB)
+  if ((cfg::LED_TYPE == cfg::LedType::ACTIVE_HIGH) || (cfg::LED_TYPE == cfg::LedType::ACTIVE_LOW))
   {
     pinMode(cfg::PIN_LED, OUTPUT);
   }
@@ -216,19 +530,17 @@ void setup()
   }
   mixer.setServoTrims(settings.get().servoTrimLeftUs, settings.get().servoTrimRightUs);
 
-  // 4. Receiver link from the ESP32-WROOM-32U bridge (UART1)
-  // On a board whose console RX pin carries the link (unit 2: RXD = GPIO3), the console must not read it as commands
-  const bool linkOnConsoleRx = (cfg::PIN_LINK_RX == RX);
-  if (linkOnConsoleRx)
+  // 4. CAN bus to the ESP32-WROOM-32U bridge: RC frames (standalone) or chain master setpoints (actuator mode)
   {
-    console.disableInput();
-  }
-  receiver.begin(Serial1, cfg::PIN_LINK_RX, cfg::PIN_LINK_TX, rclink::BAUD, cfg::RC_TIMEOUT_US);
-  {
-    char text[128];
-    snprintf(text, sizeof(text), "receiver link: UART RX GPIO%d, %lu baud%s", cfg::PIN_LINK_RX,
-             static_cast<unsigned long>(rclink::BAUD),
-             linkOnConsoleRx ? " (console RX pin: typed commands are off, use the web page)" : "");
+    const bool canOk = canLink.begin(cfg::PIN_CAN_TX, cfg::PIN_CAN_RX, cfg::RC_TIMEOUT_US, BICOPTER_UNIT);
+    char       text[160];
+    snprintf(text, sizeof(text),
+             "CAN bus %s: %lu kbit/s, TX GPIO%d, RX GPIO%d | RC ID 0x%03lX, chain unit %d: setpoints 0x%03lX, "
+             "telemetry 0x%03lX",
+             canOk ? "started" : "FAILED TO START (no radio)", static_cast<unsigned long>(rclink::CAN_KBPS),
+             cfg::PIN_CAN_TX, cfg::PIN_CAN_RX, static_cast<unsigned long>(rclink::CAN_ID_RC), BICOPTER_UNIT,
+             static_cast<unsigned long>(chainlink::ID_SETPOINT + BICOPTER_UNIT),
+             static_cast<unsigned long>(chainlink::ID_TELEMETRY + BICOPTER_UNIT));
     console.printLine(text);
   }
   sticks.configure(stickConfig());
@@ -236,7 +548,7 @@ void setup()
 #if BICOPTER_ESC_CALIBRATION
   console.printLine("*** ESC CALIBRATION MODE - PROPELLERS OFF ***");
   console.printLine("throttle HIGH -> connect battery -> beeps -> throttle LOW -> beeps -> re-flash normal firmware");
-  startWatchdog();
+  startControlLoop();
   return;
 #endif
 
@@ -254,7 +566,11 @@ void setup()
   }
   if (!imuOk)
   {
-    console.printLine("IMU NOT FOUND - check SDA=8 SCL=9, 3V3, GND, address 0x68");
+    char text[80];
+    snprintf(text, sizeof(text), "IMU NOT FOUND - check SDA=GPIO%u SCL=GPIO%u, 3V3, GND, address 0x%02X",
+             static_cast<unsigned>(cfg::PIN_IMU_SDA), static_cast<unsigned>(cfg::PIN_IMU_SCL),
+             static_cast<unsigned>(cfg::IMU_I2C_ADDRESS));
+    console.printLine(text);
   }
   else
   {
@@ -287,7 +603,7 @@ void setup()
     const TuningWebConfig webConfig = {cfg::WIFI_AP_SSID,        cfg::WIFI_AP_PASSWORD,    cfg::WIFI_AP_CHANNEL,
                                        cfg::WIFI_TX_POWER_QDBM,  cfg::SERVO_CENTER_US,     cfg::SERVO_US_PER_DEG,
                                        cfg::SERVO_LEFT_REVERSED, cfg::SERVO_RIGHT_REVERSED};
-    web.setRadio(&receiver);
+    web.setRadio(&canLink);
     if (web.begin(webConfig))
     {
       char text[80];
@@ -301,83 +617,25 @@ void setup()
     }
   }
 
-  startWatchdog();
+  startControlLoop();
 }
 
 void loop()
 {
-  static uint32_t nextTickUs = micros();
-  static uint32_t lastTickUs = micros();
-  static uint32_t loopCount = 0;
-  static uint32_t rateWindowMs = millis();
-
-  // Fixed rate: wait for the next tick
-  while (static_cast<int32_t>(micros() - nextTickUs) < 0)
+#if CONFIG_FREERTOS_UNICORE
+  vTaskDelete(nullptr);  // one core: the control loop runs in controlTask
+#else
+  // Fixed rate: wait for the next tick (nothing else runs on this core)
+  while (static_cast<int32_t>(micros() - s_nextTickUs) < 0)
   {
   }
   const uint32_t nowUs = micros();
-  nextTickUs += cfg::LOOP_PERIOD_US;
-  if (static_cast<int32_t>(nowUs - nextTickUs) > static_cast<int32_t>(cfg::LOOP_PERIOD_US))
+  s_nextTickUs += cfg::LOOP_PERIOD_US;
+  if (static_cast<int32_t>(nowUs - s_nextTickUs) > static_cast<int32_t>(cfg::LOOP_PERIOD_US))
   {
-    nextTickUs = nowUs + cfg::LOOP_PERIOD_US;  // fell far behind, re-sync instead of bursting
+    s_nextTickUs = nowUs + cfg::LOOP_PERIOD_US;  // fell far behind, re-sync instead of bursting
     loopStats.overruns++;
   }
-  float dt = static_cast<float>(nowUs - lastTickUs) * 1e-6f;
-  dt = constrain(dt, 0.0005f, 0.02f);
-  lastTickUs = nowUs;
-  const uint32_t nowMs = millis();
-
-  receiver.update();
-
-#if BICOPTER_ESC_CALIBRATION
-  {
-    const uint16_t throttleUs = receiver.pulseUs(cfg::RC_CH_THROTTLE);
-    uint16_t       escUs = cfg::ESC_OFF_US;
-    if (!receiver.signalLost())
-    {
-      escUs = (throttleUs > 1800) ? cfg::ESC_MAX_US : ((throttleUs < 1200) ? cfg::ESC_OFF_US : throttleUs);
-    }
-    mixer.writeEscRaw(escUs);
-  }
-#else
-  flight.update(receiver, dt, nowMs);
-
-  web.update(nowMs, loopStats.loopHz);
-
-  // 'g' from the console or the web page, or the boot calibration has not succeeded yet (model was moving)
-  const bool needCalibration = !imu.isCalibrated() && (flight.state() == FlightState::DISARMED);
-  const bool consoleRequest = console.takeGyroCalibrationRequest();
-  const bool webRequest = web.takeGyroCalibrationRequest();
-  if (consoleRequest || webRequest || needCalibration)
-  {
-    esp_task_wdt_delete(nullptr);  // calibration blocks ~1 s, disarmed only
-    mixer.safe();
-    if (calibrateGyro(needCalibration ? 1 : 3))
-    {
-      flight.start();
-    }
-    esp_task_wdt_add(nullptr);
-    nextTickUs = micros();
-    lastTickUs = micros();
-  }
+  controlStep(nowUs);
 #endif
-
-  console.update(nowMs);
-  updateLed(nowMs, false);
-
-  // Loop statistics
-  loopCount++;
-  if ((nowMs - rateWindowMs) >= 1000)
-  {
-    loopStats.loopHz = loopCount;
-    loopCount = 0;
-    rateWindowMs = nowMs;
-  }
-  const uint32_t bodyUs = micros() - nowUs;
-  if (bodyUs > loopStats.maxLoopUs)
-  {
-    loopStats.maxLoopUs = bodyUs;
-  }
-
-  esp_task_wdt_reset();
 }

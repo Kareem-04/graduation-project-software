@@ -11,7 +11,7 @@
 #pragma once
 
 #include <Arduino.h>
-#include "SerialRcInput.hpp"
+#include "CanLink.hpp"
 
 struct StickConfig
 {
@@ -47,7 +47,7 @@ struct Sticks
   bool     armGesture;     // throttle low + yaw fully right
   bool     disarmGesture;  // throttle low + yaw fully left
   bool     levelGesture;   // throttle low + pitch fully forward or back
-  uint16_t rawUs[SerialRcInput::CHANNELS];
+  uint16_t rawUs[CanLink::CHANNELS];
 };
 
 class StickInput
@@ -56,7 +56,7 @@ public:
   void configure(const StickConfig& config);
 
   /** @param learnCentres  true while disarmed, so centres can follow the trims. */
-  const Sticks& update(const SerialRcInput& receiver, bool learnCentres, uint32_t nowMs);
+  const Sticks& update(const CanLink& receiver, bool learnCentres, uint32_t nowMs);
 
   const Sticks& sticks() const { return m_sticks; }
   uint16_t centreUs(uint8_t channel) const { return m_centreUs[channel]; }
@@ -73,8 +73,8 @@ private:
 
   StickConfig m_config = {};
   Sticks      m_sticks = {};
-  uint16_t    m_centreUs[SerialRcInput::CHANNELS] = {MID_US, MID_US, MID_US, MID_US};
-  uint16_t    m_stillRefUs[SerialRcInput::CHANNELS] = {};
-  uint32_t    m_stillSinceMs[SerialRcInput::CHANNELS] = {};
-  bool        m_centreLocked[SerialRcInput::CHANNELS] = {};  // learned once after boot, then fixed
+  uint16_t    m_centreUs[CanLink::CHANNELS] = {MID_US, MID_US, MID_US, MID_US};
+  uint16_t    m_stillRefUs[CanLink::CHANNELS] = {};
+  uint32_t    m_stillSinceMs[CanLink::CHANNELS] = {};
+  bool        m_centreLocked[CanLink::CHANNELS] = {};  // learned once after boot, then fixed
 };

@@ -5,10 +5,11 @@
 #include "driver/gpio.h"
 #include "esp_timer.h"
 
-bool RcPwmInput::begin(const uint8_t (&pins)[CHANNELS], uint32_t timeoutUs)
+bool RcPwmInput::begin(const uint8_t* pins, uint8_t count, uint32_t timeoutUs)
 {
+  m_count = (count > CHANNELS) ? CHANNELS : count;
   m_timeoutUs = timeoutUs;
-  for (uint8_t i = 0; i < CHANNELS; i++)
+  for (uint8_t i = 0; i < m_count; i++)
   {
     m_capture[i].pin = pins[i];
     // Unplugged wire reads "no pulses" instead of noise. GPIO34-39 are input only and have no pull-down.
@@ -28,7 +29,7 @@ bool RcPwmInput::beginHardwareCapture()
   static_assert(CHANNELS <= 2 * CAPTURE_CHANNELS_PER_GROUP, "ESP32 has 6 capture inputs");
   mcpwm_cap_timer_handle_t timers[2] = {nullptr, nullptr};
 
-  for (uint8_t i = 0; i < CHANNELS; i++)
+  for (uint8_t i = 0; i < m_count; i++)
   {
     const uint32_t group = i / CAPTURE_CHANNELS_PER_GROUP;
     if (timers[group] == nullptr)
@@ -73,7 +74,7 @@ bool RcPwmInput::beginHardwareCapture()
 
 void RcPwmInput::beginGpioInterrupts()
 {
-  for (uint8_t i = 0; i < CHANNELS; i++)
+  for (uint8_t i = 0; i < m_count; i++)
   {
     attachInterruptArg(m_capture[i].pin, onEdge, &m_capture[i], CHANGE);
   }
@@ -123,8 +124,9 @@ void RcPwmInput::update()
   const uint32_t now = static_cast<uint32_t>(esp_timer_get_time());
   bool           lost = false;
   bool           anyFresh = false;
+  uint8_t        liveMask = 0;
 
-  for (uint8_t i = 0; i < CHANNELS; i++)
+  for (uint8_t i = 0; i < m_count; i++)
   {
     Capture& c = m_capture[i];
     if (c.fresh)
@@ -141,7 +143,13 @@ void RcPwmInput::update()
       anyFresh = true;
     }
     // Signed compare: the ISR may have stamped a pulse after 'now' was read
-    if ((m_pulseUs[i] == 0) || (static_cast<int32_t>(now - c.lastPulseUs) > static_cast<int32_t>(m_timeoutUs)))
+    const bool live =
+        (m_pulseUs[i] != 0) && (static_cast<int32_t>(now - c.lastPulseUs) <= static_cast<int32_t>(m_timeoutUs));
+    if (live)
+    {
+      liveMask |= static_cast<uint8_t>(1U << i);
+    }
+    else if (i < STICK_CHANNELS)
     {
       lost = true;
     }
@@ -151,6 +159,7 @@ void RcPwmInput::update()
   {
     m_frames++;
   }
+  m_liveMask = liveMask;
   m_signalLost = lost;
 }
 

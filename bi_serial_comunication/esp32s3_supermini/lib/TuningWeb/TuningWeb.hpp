@@ -15,7 +15,7 @@
 #include "FlightController.hpp"
 #include "BiCopterMixer.hpp"
 #include "Settings.hpp"
-#include "SerialRcInput.hpp"
+#include "CanLink.hpp"
 
 class WebServer;
 
@@ -43,7 +43,7 @@ public:
   void update(uint32_t nowMs, uint32_t loopHz);
 
   /** The receiver link whose channels the page shows. Optional; call before begin(). */
-  void setRadio(const SerialRcInput* radio) { m_radio = radio; }
+  void setRadio(const CanLink* radio) { m_radio = radio; }
 
   /** True once after "recalibrate gyro" on the page. The sketch runs the (blocking) calibration. */
   bool takeGyroCalibrationRequest();
@@ -91,7 +91,7 @@ private:
     float       level[2];
     int16_t     trimUs[2];
     StoredGains gains;
-    uint16_t    rcUs[SerialRcInput::CHANNELS];
+    uint16_t    rcUs[CanLink::CHANNELS];
     bool        rcLost;
     uint32_t    rcFrames;
     uint32_t    rcBad;
@@ -138,7 +138,7 @@ private:
   FlightController& m_flight;
   BiCopterMixer&    m_mixer;
   Settings&         m_settings;
-  const SerialRcInput* m_radio = nullptr;
+  const CanLink* m_radio = nullptr;
   TuningWebConfig   m_config = {};
   WebServer*        m_server = nullptr;
 

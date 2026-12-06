@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>SAAR - Corrections to the SimStab proposal</title>
+<style>
+@page { size: A4; margin: 14mm 13mm; }
+* { box-sizing: border-box; }
+body { font: 9.8pt/1.42 "Segoe UI", Arial, sans-serif; color: #1b1f24; margin: 0; }
+h1 { font-size: 20pt; margin: 0 0 4px; color: #0b3d75; }
+h2 { font-size: 13pt; color: #0b3d75; border-bottom: 2px solid #0b3d75; padding-bottom: 3px; margin: 16px 0 7px; break-after: avoid; }
+p { margin: 4px 0 6px; }
+.sub { color: #57606a; font-size: 10pt; }
+table { border-collapse: collapse; width: 100%; margin: 4px 0 8px; font-size: 9pt; }
+tr { break-inside: avoid; }
+th { background: #0b3d75; color: #fff; text-align: left; padding: 4px 6px; font-weight: 600; }
+td { border-bottom: 1px solid #d0d7de; padding: 3.5px 6px; vertical-align: top; }
+tr:nth-child(even) td { background: #f6f8fa; }
+td.k { font-weight: 700; white-space: nowrap; }
+.ok { color: #0a7d32; font-weight: 700; } .no { color: #b3261e; font-weight: 700; } .m { color: #d97706; font-weight: 700; }
+ul { margin: 3px 0 6px 18px; padding: 0; } li { margin: 2px 0; }
+code { font-family: Consolas, monospace; font-size: 8.8pt; background: #eef1f4; padding: 0 3px; border-radius: 3px; }
+.box { border: 1px solid #d0d7de; border-left: 4px solid #0b3d75; border-radius: 6px; padding: 7px 10px; margin: 8px 0; background: #f6f8fa; break-inside: avoid; }
+.warn { border-left-color: #d97706; background: #fff8eb; }
+.bad { border-left-color: #b3261e; background: #fff1f0; }
+.small { font-size: 8.5pt; color: #57606a; }
+</style></head><body>
+
+<h1>Corrections to the SimStab proposal</h1>
+<p class="sub">For <code>bicopter_firmware-d1ee5d87.txt</code> (SimStab.hpp, 6 Dec 2026). Every value below is taken from the SAAR
+firmware as flashed on 6 Dec 2026 (<code>Config.hpp</code>, <code>ChainLink.hpp</code>, <code>BiCopterMixer</code>,
+<code>FlightController</code>). Values that exist in no code are marked <span class="m">MEASURE</span> - do not estimate them.
+<span class="ok">✔</span> = the proposal's assumption was right, <span class="no">✘</span> = wrong.</p>
+
+<div class="box bad"><b>The two most important corrections:</b>
+<ul>
+<li>The yaw field of 0x090 is <b>already the output of the bridge's yaw-rate loop</b> (a servo command), not a rate setpoint. The module must
+<b>not</b> run its own yaw loop - it applies the command directly as opposite tilt.</li>
+<li>The new code must not replace the module's arming, failsafe, crash and auto-disarm logic. It belongs inside
+<code>FlightController::runActuatorControl()</code>, and outputs go through <code>BiCopterMixer::write()</code>.</li>
+</ul></div>
+
+<h2>1. Where the code goes</h2>
+<table>
+<tr><th>Item</th><th>Proposal</th><th>Real</th></tr>
+<tr><td class="k">Module sketch</td><td><span class="no">✘</span> <code>src/main.cpp</code></td><td><code>esp32s3_supermini/src/bi_serial_comunication.ino</code> (there is no main.cpp)</td></tr>
+<tr><td class="k">Chain-mode control</td><td><span class="no">✘</span> "the 500 Hz task in main"</td><td><code>FlightController::runActuatorControl()</code> in <code>lib/FlightController/FlightController.cpp</code></td></tr>
+<tr><td class="k">Arm state</td><td><span class="no">✘</span> <code>armed</code> variable</td><td><code>FlightController::isArmed()</code>; arming / failsafe / crash / auto-disarm in <code>runActuatorStateMachine()</code> - keep it</td></tr>
+<tr><td class="k">Setpoint</td><td><span class="no">✘</span> <code>sp.yawRate</code>, <code>sp.roll</code></td><td><code>CanLink::setpoint()</code> → <code>chainlink::Setpoint</code>, already decoded: <code>throttle</code>, <code>tilt</code>, <code>yaw</code>, <code>rollDeg</code> (floats). Check <code>setpointFresh()</code> first</td></tr>
+<tr><td class="k">Attitude</td><td><span class="no">✘</span> <code>imu.roll</code> (rad)</td><td><code>m_attitude.rollDeg() − levelRollDeg</code>, <code>m_attitude.pitchDeg() − levelPitchDeg</code> - <b>degrees</b></td></tr>
+<tr><td class="k">Gyro</td><td><span class="no">✘</span> <code>imu.gx/gy/gz</code> (rad/s)</td><td><code>m_sample.gyroDps[0..2]</code> - <b>deg/s</b>, filtered through <code>m_gyroFilter[]</code></td></tr>
+<tr><td class="k">Outputs</td><td><span class="no">✘</span> <code>escL.write(us)</code>…</td><td><code>BiCopterMixer::write({throttle, roll, pitch, yaw}, armed)</code> with normalised commands; the mixer does servo reversal, trims, limits and ESC linearisation</td></tr>
+</table>
+
+<h2>2. Frame 0x090 + unit, bridge → module (8 bytes, little-endian, 200 Hz)</h2>
+<table>
+<tr><th>Byte</th><th>Field</th><th>Real encoding</th><th>Proposal</th></tr>
+<tr><td class="k">0</td><td>seq / flags</td><td><code>seq&lt;&lt;4 | flags</code>, flag bit 0 = ARM</td><td>-</td></tr>
+<tr><td class="k">1-2</td><td>throttle</td><td>uint16, 0…10000 = 0…1. A throttle command (not thrust), see section 5</td><td><span class="ok">✔</span> 0…1</td></tr>
+<tr><td class="k">3-4</td><td>tilt</td><td>int16, −10000…10000 = <b>−1…1 servo command</b> (1.0 = 400 µs). + = rotors forward = nose-down moment. <b>The bridge sends 0 now.</b></td><td><span class="no">✘</span> radians</td></tr>
+<tr><td class="k">5-6</td><td>yaw</td><td>int16 = <b>−1…1 servo command, not a rate</b>: the output of the bridge's yaw-rate PID. Applied as left tilt = tilt − yaw, right tilt = tilt + yaw. + = nose-left moment (before the reversals in section 6)</td><td><span class="no">✘</span> rad/s setpoint</td></tr>
+<tr><td class="k">7</td><td>roll target</td><td>int8, <b>0.25° per count</b>, ±31.75°. + = right side down. The module clamps to ±25°; the bridge sends at most ±15° stick + trim</td><td><span class="no">✘</span> radians</td></tr>
+</table>
+
+<h2>3. Frames from the module</h2>
+<table style="break-inside:avoid">
+<tr><th>ID</th><th>Rate</th><th>Real content</th><th>Proposal</th></tr>
+<tr><td class="k">0x0A0 + unit</td><td>250 Hz</td><td>byte 0: seq&lt;&lt;4 | flags (ARMED 1, READY 2, FAILSAFE 4, FAULT 8) · pitch int16 0.01° · pitch rate int16 0.1 °/s · yaw rate int16 0.1 °/s · roll int8 0.5°. <b>No thrust or tilt.</b></td><td><span class="no">✘</span> "thrL/thrR/tiltL/tiltR are what you send"</td></tr>
+<tr><td class="k">0x0E0 + unit</td><td>50 Hz</td><td>4 × 12-bit pulse widths in µs (ESC L, ESC R, servo L, servo R) + roll int16 0.01°</td><td><span class="no">✘</span> thrust/tilt numbers</td></tr>
+<tr><td class="k">others</td><td>-</td><td>0x080 RC frame 100 Hz · 0x0B0/0x0C0 settings · 0x0D0 status 5 Hz - unchanged. Bus at <b>250 kbit/s</b></td><td><span class="ok">✔</span> unchanged</td></tr>
+</table>
+
+<h2>4. Units and axes</h2>
+<table>
+<tr><th>Item</th><th>Real</th><th>Proposal</th></tr>
+<tr><td class="k">Angle / rate units</td><td><b>degrees</b> and <b>deg/s</b> everywhere in the module</td><td><span class="no">✘</span> rad, rad/s</td></tr>
+<tr><td class="k">Body axes</td><td>Already mapped (<code>IMU_AXIS_MAP = {{1,0,2},{+1,−1,+1}}</code>): x forward, y left, z up. Roll + = right side down, pitch + = nose down, yaw rate + = nose left</td><td><span class="ok">✔</span></td></tr>
+<tr><td class="k">Level calibration</td><td>Roll/pitch are level-corrected. Saved offsets - unit 2: roll −10.92°, pitch −0.79° · unit 1: roll −2.51°, pitch +1.94°. Unit 2's should be redone with the module held truly upright</td><td><span class="ok">✔</span> "yours"</td></tr>
+</table>
+
+<h2>5. Outputs</h2>
+<table>
+<tr><th>Item</th><th>Real</th><th>Proposal</th></tr>
+<tr><td class="k">ESC rate / pulses</td><td>400 Hz · 1000 µs off · 1100 µs idle · 1950 µs max</td><td><span class="ok">✔</span></td></tr>
+<tr><td class="k">Throttle → thrust</td><td><code>ESC_THRUST_EXPO = 0.65</code>: thrust = 0.35·a + 0.65·a², with a = (µs − 1100) / 850. Not a pure square law</td><td><span class="no">✘</span> square law (sqrt)</td></tr>
+<tr><td class="k">Measured hover point</td><td>Flight 2, 6 Dec, lifting off the strings: bridge collective ≈ 0.55-0.60; ESCs ≈ 1660 / 1740 µs (unit 2), 1770 / 1710 µs (unit 1)</td><td>-</td></tr>
+<tr><td class="k">Servo rate / pulses</td><td><b>100 Hz</b> · centre 1500 µs + trim (<code>tl</code>/<code>tr</code>, µs) · limits 1000-2000 µs · <b>400 µs per 1.0 of tilt command</b></td><td><span class="ok">✔</span> range; rate not given</td></tr>
+<tr><td class="k">Servo direction</td><td>Left NOT reversed, right REVERSED (<code>SERVO_RIGHT_REVERSED = true</code>) → servoSignL = +1, <b>servoSignR = −1</b>: positive tilt = rotor forward on both</td><td><span class="no">✘</span> both +1</td></tr>
+<tr><td class="k">Motor roll mixing</td><td>left = throttle + roll, right = throttle − roll (saturation keeps the difference). Positive roll command = more left thrust</td><td>-</td></tr>
+</table>
+
+<h2>6. Signs as set now</h2>
+<table>
+<tr><th>Axis</th><th>Setting</th></tr>
+<tr><td class="k">Roll correction</td><td><code>REVERSE_ROLL_CORRECTION = false</code></td></tr>
+<tr><td class="k">Pitch / tilt</td><td><code>REVERSE_PITCH_CORRECTION = false</code></td></tr>
+<tr><td class="k">Yaw</td><td><code>REVERSE_YAW_CORRECTION = true</code> on the module <b>and</b> <code>yrev 1</code> on the bridge (set 6 Dec: the rotors tilted with the turn). Re-check by hand after any change: nose left → rotors tilt against it</td></tr>
+</table>
+
+<h2>7. The roll controller running now (holds ±3° in flight)</h2>
+<table>
+<tr><th>Stage</th><th>Value</th></tr>
+<tr><td class="k">Outer loop</td><td>Roll angle P 3.0 (deg/s per deg), square-root limiter at 720 °/s², rate cap 150 °/s</td></tr>
+<tr><td class="k">Inner loop (rate PID)</td><td>P 0.00096 · I 0.0018 · D 0.00002 · I limit 0.15 · output limit 0.35 · D filter 30 Hz. Output = normalised motor difference</td></tr>
+<tr><td class="k">Filters</td><td>Gyro low-pass: roll 80 Hz, pitch 40 Hz, yaw 25 Hz · servo command low-pass 30 Hz</td></tr>
+<tr><td class="k">Note</td><td>These are the <code>Config.hpp</code> defaults. Saved per-board values may differ: read them on the bridge panel (Module settings → read all)</td></tr>
+</table>
+
+<h2>8. Timing and safety - keep all of it</h2>
+<ul>
+<li>Control loop <b>500 Hz</b> (dt 0.002 s) <span class="ok">✔</span></li>
+<li>No setpoint for <b>100 ms</b> → module FAILSAFE (motors off). No telemetry for 100 ms → the bridge disarms everything.</li>
+<li>Motors correct roll only above <b><code>LIFTOFF_THROTTLE = 0.20</code></b>; I-terms reset below 0.10.</li>
+<li>Arming refused above <b>25°</b> of tilt. Crash: over <b>60° for 500 ms</b> → disarm. Auto-disarm after <b>15 s</b> at low throttle.</li>
+<li>The module arms only on a fresh 0 → 1 change of the ARM flag.</li>
+</ul>
+
+<h2>9. Not in any code - MEASURE, do not estimate</h2>
+<table>
+<tr><th>Value</th><th>Proposal assumed</th><th>How to measure</th></tr>
+<tr><td class="k">thrustMax per rotor</td><td>12 N</td><td>One module on a kitchen scale (props on, module held down firmly); thrust at a few throttle steps</td></tr>
+<tr><td class="k">Module mass, link mass</td><td>0.49 / 0.38 kg</td><td>Weigh each part</td></tr>
+<tr><td class="k">armHalf (rotor offset from the tube axis)</td><td>0.14 m</td><td>Ruler: tube centre to motor shaft</td></tr>
+<tr><td class="k">Link length</td><td>0.40 m</td><td>Ruler: joint to joint</td></tr>
+<tr><td class="k">Servo degrees per µs</td><td>573 µs/rad ("~40°")</td><td>Set 1100 / 1500 / 1900 µs from the panel and measure the rotor angle</td></tr>
+</table>
+
+<h2>10. Bench tests</h2>
+<div class="box warn"><b>The props cannot be removed on this rig.</b> Replace every "props off" step: tests run with the props on, the rig
+clamped, the battery connected only for that step, and nobody in the plane of the props.</div>
+
+<p class="small">Source of this document: bi_serial_comunication/docs/simstab_corrections.html.</p>
+</body></html>

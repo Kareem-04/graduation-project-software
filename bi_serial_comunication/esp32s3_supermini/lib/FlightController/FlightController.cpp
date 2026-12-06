@@ -31,6 +31,19 @@ float sqrtController(float error, float p, float accelMax)
   }
   return error * p;
 }
+
+// Actuator mode: the master's throttle counts as "low" up to this (arming allowed, auto-disarm timer runs)
+constexpr float ACTUATOR_THROTTLE_LOW = 0.05f;
+
+// Arm refusal texts: one object each, so armBlockCode() can tell them apart by address
+constexpr char NO_ARM_IMU_FAULT[] = "no arm: IMU fault";
+constexpr char NO_ARM_GYRO[] = "no arm: gyro not calibrated";
+constexpr char NO_ARM_NO_SETPOINTS[] = "no arm: no setpoints from the chain master";
+constexpr char NO_ARM_MASTER_THROTTLE[] = "no arm: master throttle not low";
+constexpr char NO_ARM_NOT_LEVEL[] = "no arm: not level";
+constexpr char NO_ARM_NO_RADIO[] = "no arm: no radio / receiver failsafe";
+constexpr char NO_ARM_THROTTLE[] = "no arm: throttle not low";
+constexpr char NO_ARM_CENTRES[] = "no arm: release roll/pitch/yaw sticks 2 s (learning centres)";
 }  // namespace
 
 FlightController::FlightController(Mpu6050& imu, AttitudeEstimator& attitude, StickInput& sticks, BiCopterMixer& mixer,
@@ -103,7 +116,7 @@ void FlightController::start()
   }
 }
 
-void FlightController::update(const SerialRcInput& receiver, float dt, uint32_t nowMs)
+void FlightController::update(const CanLink& link, float dt, uint32_t nowMs)
 {
   // ---- IMU ----
   if (m_imu.read(m_sample))
@@ -127,11 +140,185 @@ void FlightController::update(const SerialRcInput& receiver, float dt, uint32_t 
   }
   m_attitude.update(m_sample.gyroDps, m_sample.accelG, dt);
 
-  // ---- Radio ----
-  const Sticks& sticks = m_sticks.update(receiver, !isArmed(), nowMs);
+  // ---- Radio: RC sticks (standalone) or the chain master's setpoints (actuator), whichever arrives ----
+  const Sticks& sticks = m_sticks.update(link, !isArmed(), nowMs);
+  selectMode(link);
+  if (m_mode == ControlMode::ACTUATOR)
+  {
+    runActuatorStateMachine(link, nowMs);
+    runActuatorControl(link.setpoint(), link.setpointFresh(), dt);
+  }
+  else
+  {
+    runStateMachine(sticks, nowMs);
+    runControl(sticks, dt);
+  }
+}
 
-  runStateMachine(sticks, nowMs);
-  runControl(sticks, dt);
+void FlightController::selectMode(const CanLink& link)
+{
+  if (m_state == FlightState::ARMED)
+  {
+    return;  // never while the motors may be running
+  }
+  ControlMode want = m_mode;
+  if (link.setpointFresh())
+  {
+    want = ControlMode::ACTUATOR;
+  }
+  else if (link.rcFresh())
+  {
+    want = ControlMode::STANDALONE;
+  }
+  if (want == m_mode)
+  {
+    return;
+  }
+  m_mode = want;
+  resetPids();
+  m_spArmPrev = true;            // actuator: the master's ARM flag must be seen off before a request counts
+  m_armGestureReleased = false;  // standalone: the arm gesture must be let go first
+  setEvent((want == ControlMode::ACTUATOR) ? "actuator mode - setpoints from the chain master"
+                                           : "standalone mode - RC frames from the bridge");
+}
+
+void FlightController::runActuatorStateMachine(const CanLink& link, uint32_t nowMs)
+{
+  const chainlink::Setpoint& sp = link.setpoint();
+  const bool                 fresh = link.setpointFresh();
+  const bool                 armRequest = fresh && ((sp.flags & chainlink::SP_ARM) != 0);
+  const float                roll = m_attitude.rollDeg() - m_settings.get().levelRollDeg;
+  const float                pitch = m_attitude.pitchDeg() - m_settings.get().levelPitchDeg;
+
+  switch (m_state)
+  {
+    case FlightState::DISARMED:
+    {
+      // Arm only on a fresh 0 -> 1 change of the master's ARM flag, so a module that disarmed itself (crash,
+      // lost frames) never re-arms on its own while the master still holds the flag
+      if (armRequest && !m_spArmPrev)
+      {
+        const char* block = actuatorArmBlock(link);
+        if (block == nullptr)
+        {
+          arm();
+        }
+        else
+        {
+          setEvent(block);
+        }
+      }
+      break;
+    }
+
+    case FlightState::ARMED:
+    {
+      if (!fresh)
+      {
+        disarm(FlightState::FAILSAFE, "FAILSAFE - chain master lost, motors off");
+        break;
+      }
+      if (!armRequest)
+      {
+        disarm(FlightState::DISARMED, "disarmed by the chain master");
+        break;
+      }
+      if (sp.throttle > ACTUATOR_THROTTLE_LOW)
+      {
+        m_throttleLowSinceMs = nowMs;
+      }
+      else if ((nowMs - m_throttleLowSinceMs) >= m_config.autoDisarmMs)
+      {
+        disarm(FlightState::DISARMED, "auto disarm (master throttle low)");
+        break;
+      }
+      if ((fabsf(roll) < m_config.crashTiltDeg) && (fabsf(pitch) < m_config.crashTiltDeg))
+      {
+        m_crashSinceMs = nowMs;
+      }
+      else if ((nowMs - m_crashSinceMs) >= m_config.crashTimeMs)
+      {
+        disarm(FlightState::DISARMED, "CRASH - tilt limit, disarmed");
+      }
+      break;
+    }
+
+    case FlightState::FAILSAFE:
+    {
+      if (fresh && !armRequest)
+      {
+        m_state = FlightState::DISARMED;
+        setEvent("chain master back - disarmed");
+      }
+      break;
+    }
+
+    case FlightState::FAULT:
+    default: break;
+  }
+  // After any gap in the setpoints the flag must be seen off again before a new request counts
+  m_spArmPrev = fresh ? armRequest : true;
+  m_telemetry.armBlock = (m_state == FlightState::DISARMED) ? actuatorArmBlock(link) : nullptr;
+}
+
+const char* FlightController::actuatorArmBlock(const CanLink& link) const
+{
+  if (m_state == FlightState::FAULT) return NO_ARM_IMU_FAULT;
+  if (!m_imu.isCalibrated()) return NO_ARM_GYRO;
+  if (!link.setpointFresh()) return NO_ARM_NO_SETPOINTS;
+  if (link.setpoint().throttle > ACTUATOR_THROTTLE_LOW) return NO_ARM_MASTER_THROTTLE;
+  const float roll = m_attitude.rollDeg() - m_settings.get().levelRollDeg;
+  const float pitch = m_attitude.pitchDeg() - m_settings.get().levelPitchDeg;
+  if ((fabsf(roll) > m_config.armMaxTiltDeg) || (fabsf(pitch) > m_config.armMaxTiltDeg))
+  {
+    return NO_ARM_NOT_LEVEL;
+  }
+  return nullptr;
+}
+
+void FlightController::runActuatorControl(const chainlink::Setpoint& sp, bool fresh, float dt)
+{
+  const bool  armed = isArmed();
+  const float roll = m_attitude.rollDeg() - m_settings.get().levelRollDeg;
+  const float pitch = m_attitude.pitchDeg() - m_settings.get().levelPitchDeg;
+  const float throttle = (armed && fresh) ? constrain(sp.throttle, 0.0f, 1.0f) : 0.0f;
+
+  // Roll on the swivel: the master gives the angle, this module holds it with its own motors (standalone loop)
+  const float rollSet = fresh ? clampAbs(sp.rollDeg, m_config.maxAngleDeg) : 0.0f;
+  const float rateRoll = clampAbs(sqrtController(rollSet - roll, m_config.angleProll, m_config.angleAccelMaxRoll),
+                                  m_config.maxRateRollDps);
+  if (!armed || (throttle <= m_config.throttleIEnable))
+  {
+    m_airborne = false;
+  }
+  else if (throttle >= m_config.liftoffThrottle)
+  {
+    m_airborne = true;
+  }
+  const bool  flying = armed && m_airborne;
+  const float gyroRoll = m_gyroFilter[0].apply(m_sample.gyroDps[0]);
+  const float gyroPitch = m_gyroFilter[1].apply(m_sample.gyroDps[1]);
+  const float gyroYaw = m_gyroFilter[2].apply(m_sample.gyroDps[2]);
+  float       cmdRoll = m_pidRoll.update(rateRoll, gyroRoll, dt, flying);
+  if (m_config.reverseRoll) cmdRoll = -cmdRoll;
+
+  // Pitch and yaw belong to the master. Its commands have the sense of this module's own pitch / yaw PID outputs
+  // and go through the same reversal and smoothing to the servos (no lead, no hover tilt, no gain scaling).
+  float cmdPitch = fresh ? clampAbs(sp.tilt, 1.0f) : 0.0f;
+  float cmdYaw = fresh ? clampAbs(sp.yaw, 1.0f) : 0.0f;
+  if (m_config.reversePitch) cmdPitch = -cmdPitch;
+  if (m_config.reverseYaw) cmdYaw = -cmdYaw;
+  cmdPitch = m_servoPitchFilter.apply(cmdPitch);
+  cmdYaw = m_servoYawFilter.apply(cmdYaw);
+
+  // On the ground at idle the motors must not react (would lift one side), as in standalone
+  const float motorRoll = flying ? cmdRoll : 0.0f;
+  m_mixer.write({throttle, motorRoll, cmdPitch, cmdYaw}, armed);
+
+  const float rateSet[3] = {rateRoll, 0.0f, 0.0f};
+  const float command[3] = {cmdRoll, cmdPitch, cmdYaw};
+  const float gyroFilt[3] = {gyroRoll, gyroPitch, gyroYaw};
+  fillTelemetry(roll, pitch, rateSet, command, gyroFilt, throttle);
 }
 
 void FlightController::trackGyroBias(float dt)
@@ -342,26 +529,33 @@ void FlightController::runControl(const Sticks& sticks, float dt)
   const float servoYaw = m_servoYawLead.apply(cmdYaw, dt);
   m_mixer.write({sticks.throttle, motorRoll, servoPitch, servoYaw}, armed);
 
+  const float rateSet[3] = {rateRoll, ratePitch, rateYaw};
+  const float command[3] = {cmdRoll, cmdPitch, cmdYaw};
+  const float gyroFilt[3] = {gyroRoll, gyroPitch, gyroYaw};
+  fillTelemetry(roll, pitch, rateSet, command, gyroFilt, sticks.throttle);
+}
+
+void FlightController::fillTelemetry(float roll, float pitch, const float (&rateSet)[3], const float (&command)[3],
+                                     const float (&gyroFilt)[3], float throttle)
+{
   m_telemetry.state = m_state;
+  m_telemetry.mode = m_mode;
   m_telemetry.rollDeg = roll;
   m_telemetry.pitchDeg = pitch;
   for (int i = 0; i < 3; i++)
   {
     m_telemetry.gyroDps[i] = m_sample.gyroDps[i];
+    m_telemetry.gyroFiltDps[i] = gyroFilt[i];
     m_telemetry.accelG[i] = m_sample.accelG[i];
+    m_telemetry.rateSetDps[i] = rateSet[i];
+    m_telemetry.command[i] = command[i];
   }
-  m_telemetry.rateSetDps[0] = rateRoll;
-  m_telemetry.rateSetDps[1] = ratePitch;
-  m_telemetry.rateSetDps[2] = rateYaw;
-  m_telemetry.command[0] = cmdRoll;
-  m_telemetry.command[1] = cmdPitch;
-  m_telemetry.command[2] = cmdYaw;
-  m_telemetry.throttle = sticks.throttle;
+  m_telemetry.throttle = throttle;
   m_telemetry.yawI = m_pidYaw.i();
   m_telemetry.pitchI = m_pidPitch.i();
   m_telemetry.pitchSlewMod = m_pidPitch.slewModifier();
   m_telemetry.yawGyroDriftDps = m_gyroDrift[2];
-  m_telemetry.preview = m_mixer.mix({0.5f, cmdRoll, cmdPitch, cmdYaw}, true);
+  m_telemetry.preview = m_mixer.mix({0.5f, command[0], command[1], command[2]}, true);
   m_telemetry.imuErrors = m_imu.errorCount();
   m_telemetry.imuId = m_imu.whoAmI();
   m_telemetry.accelUsed = m_attitude.accelUsed();
@@ -440,16 +634,16 @@ void FlightController::saveHoverTrim()
 
 const char* FlightController::armBlockReason(const Sticks& sticks) const
 {
-  if (m_state == FlightState::FAULT) return "no arm: IMU fault";
-  if (!m_imu.isCalibrated()) return "no arm: gyro not calibrated";
-  if (!sticks.valid) return "no arm: no radio / receiver failsafe";
-  if (!sticks.throttleLow) return "no arm: throttle not low";
-  if (!m_sticks.centresLocked()) return "no arm: release roll/pitch/yaw sticks 2 s (learning centres)";
+  if (m_state == FlightState::FAULT) return NO_ARM_IMU_FAULT;
+  if (!m_imu.isCalibrated()) return NO_ARM_GYRO;
+  if (!sticks.valid) return NO_ARM_NO_RADIO;
+  if (!sticks.throttleLow) return NO_ARM_THROTTLE;
+  if (!m_sticks.centresLocked()) return NO_ARM_CENTRES;
   const float roll = m_attitude.rollDeg() - m_settings.get().levelRollDeg;
   const float pitch = m_attitude.pitchDeg() - m_settings.get().levelPitchDeg;
   if ((fabsf(roll) > m_config.armMaxTiltDeg) || (fabsf(pitch) > m_config.armMaxTiltDeg))
   {
-    return "no arm: not level";
+    return NO_ARM_NOT_LEVEL;
   }
   return nullptr;
 }
@@ -599,4 +793,31 @@ const char* FlightController::stateName(FlightState state)
     case FlightState::FAULT: return "FAULT";
   }
   return "?";
+}
+
+const char* FlightController::modeName(ControlMode mode)
+{
+  return (mode == ControlMode::ACTUATOR) ? "ACTUATOR" : "STANDALONE";
+}
+
+uint8_t FlightController::armBlockCode(const FlightTelemetry& t)
+{
+  switch (t.state)
+  {
+    case FlightState::ARMED: return chainlink::AB_ARMED;
+    case FlightState::FAILSAFE: return chainlink::AB_FAILSAFE;
+    case FlightState::FAULT: return chainlink::AB_IMU_FAULT;
+    default: break;
+  }
+  const char* b = t.armBlock;
+  if (b == nullptr) return chainlink::AB_NONE;
+  if (b == NO_ARM_IMU_FAULT) return chainlink::AB_IMU_FAULT;
+  if (b == NO_ARM_GYRO) return chainlink::AB_GYRO;
+  if (b == NO_ARM_NO_SETPOINTS) return chainlink::AB_NO_SETPOINTS;
+  if (b == NO_ARM_MASTER_THROTTLE) return chainlink::AB_MASTER_THROTTLE;
+  if (b == NO_ARM_NOT_LEVEL) return chainlink::AB_NOT_LEVEL;
+  if (b == NO_ARM_NO_RADIO) return chainlink::AB_NO_RADIO;
+  if (b == NO_ARM_THROTTLE) return chainlink::AB_THROTTLE_NOT_LOW;
+  if (b == NO_ARM_CENTRES) return chainlink::AB_STICK_CENTRES;
+  return chainlink::AB_OTHER;
 }

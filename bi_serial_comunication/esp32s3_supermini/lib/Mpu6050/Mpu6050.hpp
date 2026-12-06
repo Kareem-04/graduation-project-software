@@ -69,6 +69,9 @@ public:
   uint8_t whoAmI() const { return m_whoAmI; }
   uint32_t errorCount() const { return m_errorCount; }
   bool isCalibrated() const { return m_calibrated; }
+  /** Last calibration attempt: good reads out of the samples, and the gyro spread (peak-to-peak, deg/s) per sensor axis. */
+  uint16_t lastCalGoodReads() const { return m_lastCalGood; }
+  float    lastCalSpanDps(int axis) const { return m_lastCalSpanDps[axis]; }
 
 private:
   static constexpr uint8_t REG_SMPLRT_DIV = 0x19;
@@ -95,4 +98,6 @@ private:
   uint8_t       m_whoAmI = 0;
   uint32_t      m_errorCount = 0;
   bool          m_calibrated = false;
+  uint16_t      m_lastCalGood = 0;
+  float         m_lastCalSpanDps[3] = {0.0f, 0.0f, 0.0f};
 };

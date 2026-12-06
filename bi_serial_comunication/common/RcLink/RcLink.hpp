@@ -1,11 +1,20 @@
 /**
  * @file   RcLink.hpp
- * @brief  Serial frame that carries the 4 receiver channels from the receiver bridge (ESP32-WROOM-32U) to the SuperMini.
+ * @brief  Frame that carries the 4 receiver channels from the receiver bridge (ESP32-WROOM-32U) to the flight controllers.
  *
  * Used by every project (esp32_wroom_rc_bridge or the older powerfeather_rc_bridge sends, esp32s3_supermini receives), so the two sides can never
  * disagree on the format. Header only, no Arduino dependency.
  *
- * Frame, 13 bytes, little endian:
+ * Two transports carry the same Frame:
+ *
+ *  - CAN bus (esp32_wroom_rc_bridge and the flight controllers, since Dec 2026): standard ID CAN_ID_RC, 8 data bytes
+ *
+ *      seq | flags | ch1..ch4 as four 12 bit values, packed little endian (ch1 = bits 0-11 of bytes 2-7)
+ *
+ *    The CAN controller checks every frame itself (15 bit CRC, acknowledge, retransmission), so there is no crc8 and
+ *    no sync bytes. ID 0x080 is lower than every other ID planned for the chain, so the sticks win arbitration.
+ *
+ *  - UART (the older powerfeather_rc_bridge only), 13 bytes, little endian:
  *
  *   0xA5 0x5A | flags | seq | ch1 lo hi | ch2 lo hi | ch3 lo hi | ch4 lo hi | crc8
  *
@@ -50,6 +59,55 @@ inline uint8_t crc8(const uint8_t* data, size_t length)
   }
   return crc;
 }
+
+// ---- CAN transport ------------------------------------------------------------------------------------------------
+// Every node of the chain uses this rate (bridge and modules). 250 kbit/s since 4 Dec 2026: on the chain's wiring
+// (MCP2551 modules, RX dividers) 500 kbit/s gave ~1 bus error per 10 frames, 250 kbit/s none. Chain traffic with two
+// modules (~900 frames/s) fills about 45 % of the bus; four modules need fewer telemetry frames or 500 kbit/s again.
+inline constexpr uint32_t CAN_KBPS = 250;
+inline constexpr uint32_t CAN_ID_RC = 0x080;  // standard (11 bit) ID
+inline constexpr uint8_t  CAN_BYTES = 8;
+inline constexpr uint16_t CAN_MAX_US = 0x0FFF;  // 12 bits per channel; real pulses are 800-2200 us
+
+/** Writes one frame into the 8 data bytes of a CAN message. */
+inline void encodeCan(const Frame& frame, uint8_t (&out)[CAN_BYTES])
+{
+  out[0] = frame.seq;
+  out[1] = frame.flags;
+  uint64_t bits = 0;
+  for (uint8_t i = 0; i < CHANNELS; i++)
+  {
+    const uint16_t us = (frame.channelUs[i] > CAN_MAX_US) ? CAN_MAX_US : frame.channelUs[i];
+    bits |= static_cast<uint64_t>(us) << (12 * i);
+  }
+  for (uint8_t b = 0; b < 6; b++)
+  {
+    out[2 + b] = static_cast<uint8_t>(bits >> (8 * b));
+  }
+}
+
+/** Reads a frame from a CAN message's data. @return false if the length is wrong. */
+inline bool decodeCan(const uint8_t* data, uint8_t length, Frame& frame)
+{
+  if (length != CAN_BYTES)
+  {
+    return false;
+  }
+  frame.seq = data[0];
+  frame.flags = data[1];
+  uint64_t bits = 0;
+  for (uint8_t b = 0; b < 6; b++)
+  {
+    bits |= static_cast<uint64_t>(data[2 + b]) << (8 * b);
+  }
+  for (uint8_t i = 0; i < CHANNELS; i++)
+  {
+    frame.channelUs[i] = static_cast<uint16_t>((bits >> (12 * i)) & CAN_MAX_US);
+  }
+  return true;
+}
+
+// ---- UART transport (powerfeather_rc_bridge) ------------------------------------------------------------------------
 
 /** Writes one frame into out (FRAME_BYTES long). */
 inline void encode(const Frame& frame, uint8_t (&out)[FRAME_BYTES])

@@ -110,6 +110,11 @@ bool Mpu6050::calibrateGyro(uint16_t samples, float maxMotionDps)
     delay(1);
   }
 
+  m_lastCalGood = good;
+  for (int i = 0; i < 3; i++)
+  {
+    m_lastCalSpanDps[i] = (good > 0) ? static_cast<float>(maxRaw[i] - minRaw[i]) / GYRO_LSB_PER_DPS : 0.0f;
+  }
   if (good < (samples * 9U) / 10U)
   {
     return false;  // too many I2C errors
